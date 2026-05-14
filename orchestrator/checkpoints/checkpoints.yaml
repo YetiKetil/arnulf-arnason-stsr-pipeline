@@ -1,0 +1,77 @@
+# De seks epistemiske valgpunktene som artikkelen identifiserer.
+# Hvert punkt er et stopp-punkt der agenten må vente på menneskelig godkjenning
+# før den kan endre arbeidets tilstand videre.
+#
+# Format:
+#   id: kortnavn brukt i koden
+#   navn: norsk navn brukt i kommunikasjon med menneske
+#   spørsmål: spørsmålet mennesket svarer på
+#   default_alternativer: forslag agenten gir mennesket
+#   påkrevd_input: hva mennesket må levere for at agenten kan gå videre
+
+- id: problem_scope
+  navn: Problemavgrensning
+  spørsmål: >
+    Er dette det riktige forskningsspørsmålet å gå videre med, eller foreslår du
+    en annen avgrensning av hva analysen skal forklare?
+  default_alternativer:
+    - Beholde formuleringen
+    - Spisse mot et delspørsmål
+    - Reformulere fra grunnen av
+  påkrevd_input: forskningsspørsmål_godkjent
+
+- id: polarity_handling
+  navn: Polaritetsbehandling
+  spørsmål: >
+    Hvordan skal vi håndtere skalaer som teoretisk er negativt korrelert med
+    transformasjonsledelse (LF og MBE-Passive) når vi sammenlikner cosinus-likheter
+    med observerte korrelasjoner?
+  default_alternativer:
+    - Manuell tegnkorreksjon på teoretisk grunnlag (LF og MBE-P)
+    - Absoluttverdi av alle korrelasjoner (sensitivitetssjekk)
+    - Ingen korreksjon, rapporter R² uten justering
+  påkrevd_input: polaritetsstrategi
+
+- id: model_sequence
+  navn: Modellsekvens
+  spørsmål: >
+    Skal vi rapportere modellprogresjonen M1 → M2 → M3, eller spisse til det
+    enkleste oppsettet som forklarer mest?
+  default_alternativer:
+    - Full M1/M2/M3-progresjon med ΔR²
+    - Bare beste modell (M3)
+    - M1 og M3, hopp over M2
+  påkrevd_input: modellsekvens_godkjent
+
+- id: level_shift
+  navn: Nivåskifte
+  spørsmål: >
+    Skal vi gå fra aggregert analyse til individnivå-analyse og bootstrapping av
+    aggregeringskurven, eller stoppe på aggregatnivå?
+  default_alternativer:
+    - Full progresjon (aggregat → individ → bootstrap)
+    - Bare aggregat
+    - Aggregat + individ, droppe bootstrap
+  påkrevd_input: nivåskifte_godkjent
+
+- id: interpretation
+  navn: Fortolkning
+  spørsmål: >
+    Er fortolkningen agenten foreslår av resultatene konsistent med din egen?
+    Det epistemiske valget ligger her — ingen LLM kan ta dette for deg.
+  default_alternativer:
+    - Godkjenn agentens fortolkning
+    - Reformuler fortolkningen
+    - Be om alternative fortolkninger
+  påkrevd_input: fortolkning_godkjent
+
+- id: verification
+  navn: Verifisering
+  spørsmål: >
+    Har du selv kontrollert (eller fått en sekundær rolle til å kontrollere)
+    at koden faktisk gjorde det vi ba om?
+  default_alternativer:
+    - Bekreftet manuelt
+    - Bekreftet ved krysslesing fra kritisk rolle
+    - Trenger mer verifisering før vi går videre
+  påkrevd_input: verifisering_bekreftet

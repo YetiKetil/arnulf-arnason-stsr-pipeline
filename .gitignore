@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# R / Quarto
+.Rhistory
+.Rproj.user/
+*.rproj
+.quarto/
+_freeze/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+
+# Local environment
+.env
+.env.local
+
+# Generated outputs from agent runs (keep example, gitignore the rest)
+runs/
+!runs/.gitkeep
+
+# Rendered Quarto outputs (not the source .qmd)
+analysis/*.html
+analysis/*.pdf
+
+# Secrets — never commit
+*api_key*
+*.pem

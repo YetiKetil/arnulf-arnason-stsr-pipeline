@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: "Skuldrene til dverger — replikasjons-arkiv"
+message: "Hvis du bruker dette arkivet, vennligst siter både artikkelen og dette repoet."
+type: software
+authors:
+  - family-names: Arnulf
+    given-names: Jan Ketil
+    affiliation: BI Norwegian Business School
+    email: jan.k.arnulf@bi.no
+  - family-names: Arnason
+    given-names: Thordur
+    affiliation: BI Norwegian Business School
+repository-code: "https://github.com/<user>/arnulf-arnason-stsr-pipeline"
+license: MIT
+preferred-citation:
+  type: article
+  title: "Å stå på skuldrene til dverger: Forskning på ledelse i et team av kunstig intelligente forskere"
+  authors:
+    - family-names: Arnulf
+      given-names: Jan Ketil
+    - family-names: Arnason
+      given-names: Thordur
+  journal: MAGMA
+  year: 2026
+  volume: "03"

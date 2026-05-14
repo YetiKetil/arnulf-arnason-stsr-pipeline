@@ -1,0 +1,420 @@
+---
+title: "MLQ — semantisk prediksjon av skala-utfall-sammenhenger"
+subtitle: "Steg 5: Replikerer figur 1 i artikkelen, med norsk output"
+author: "Arnulf og Arnason (replikasjon)"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    self-contained: true
+  pdf:
+    toc: true
+    toc-depth: 3
+execute:
+  warning: false
+  message: false
+---
+
+## Oversikt
+
+Dette dokumentet viser at rangeringen av sammenhengene mellom MLQ-lederskalaer
+og utfallsmål — et funn det har tatt flere tiår med empirisk forskning og
+hundrevis av studier å etablere — kan reproduseres **a priori fra spørsmåls-
+tekstene alene**, uten kjennskap til menneskelige responser.
+
+Prosedyren er enkel: for hver av de 9 prediktorskalaene beregner vi
+gjennomsnittlig cosinus-likhet mellom spørsmålene og de 9 utfallsspørsmålene
+(Effektivitet, Tilfredshet, Innsats). Det gir en semantisk nærhetsscore per
+skala som kan rangeres og sammenliknes med de empirisk observerte skala-
+utfall-korrelasjonene fra utvalget på 1823 respondenter.
+
+To versjoner av den semantiske rangeringen produseres:
+
+- **Cosinus uten fortegnskorreksjon** — råverdier slik embedding-modellen
+  produserer dem, uten teoretiske antakelser om skala-polaritet
+- **Cosinus med fortegnskorreksjon** — cosinusverdier mellom Laissez-Faire/
+  Management-by-Exception Passive og andre skalaer multiplisert med −1, som
+  koder den teoretiske påstanden at disse skalaene er strukturelt motsatte
+  av utfallsklyngen
+
+Den empiriske rangeringen bruker skala-gjennomsnitt korrelert med utfalls-
+gjennomsnitt, slik som i Bass og Avolios opprinnelige rapportering og
+påfølgende metaanalytisk arbeid.
+
+---
+
+## Steg 1: Last inn pakker og data
+
+```{r packages}
+library(tidyverse)
+library(readxl)
+library(knitr)
+library(kableExtra)
+```
+
+```{r load-data}
+raw    <- read_excel("MLQ_raw_scores_all_by_source.xlsx")
+lookup <- read_excel("MLQ_lookup_table.xlsx")
+sem    <- read_excel("MLQ_semantic_values.xlsx")
+```
+
+---
+
+## Steg 2: Forbered data
+
+```{r data-prep}
+id_to_num     <- deframe(select(lookup, ItemScaleID, ItemNumber))
+construct_map <- deframe(select(lookup, ItemNumber, Construct))
+
+raw_aligned <- raw |>
+  rename(any_of(setNames(names(id_to_num), id_to_num))) |>
+  select(Respondent, Source, all_of(paste0("Item", 1:45))) |>
+  mutate(Source = str_trim(Source)) |>
+  filter(str_length(Source) < 20)
+
+if ("Apple_NL " %in% names(sem)) sem <- sem |> rename(Apple_NL = `Apple_NL `)
+```
+
+---
+
+## Steg 3: Definer skala- og utfalls-spørsmål
+
+```{r define-scales}
+# Utfallsspørsmål: Effektivitet (37–40), Tilfredshet (41–42), Innsats (43–45)
+outcome_items <- paste0("Item", 37:45)
+outcome_constructs <- c("Effectiveness", "Satisfaction", "Effort")
+
+# Prediktorskalaer: alle 9 ikke-utfalls-konstrukter
+predictor_constructs <- lookup |>
+  filter(!Construct %in% outcome_constructs) |>
+  pull(Construct) |>
+  unique()
+
+# Norske visningsetiketter
+scale_labels <- c(
+  "Idealized_Influence_Attributions" = "Idealisert innflytelse (tilskrevet)",
+  "Idealized_Influence_Behavior"     = "Idealisert innflytelse (atferd)",
+  "Inspiring_Motivation"             = "Inspirerende motivasjon",
+  "Intellectual_Stimulation"         = "Intellektuell stimulering",
+  "Individualized_Consideration"     = "Individuell omtanke",
+  "Conditional_Reward"               = "Betinget belønning",
+  "Mgmnt_By_Exception_Active"        = "Aktiv unntakshåndtering",
+  "Mgmnt_By_Exception_Passive"       = "Passiv unntakshåndtering",
+  "Laissez_Faire"                    = "La-det-skure-ledelse"
+)
+
+# Teoretisk gruppering for visning
+scale_type <- c(
+  "Idealized_Influence_Attributions" = "Transformasjonsledelse",
+  "Idealized_Influence_Behavior"     = "Transformasjonsledelse",
+  "Inspiring_Motivation"             = "Transformasjonsledelse",
+  "Intellectual_Stimulation"         = "Transformasjonsledelse",
+  "Individualized_Consideration"     = "Transformasjonsledelse",
+  "Conditional_Reward"               = "Transaksjonsledelse",
+  "Mgmnt_By_Exception_Active"        = "Transaksjonsledelse",
+  "Mgmnt_By_Exception_Passive"       = "Passiv ledelse",
+  "Laissez_Faire"                    = "Passiv ledelse"
+)
+
+negative_scales <- c("Laissez_Faire", "Mgmnt_By_Exception_Passive")
+
+cat("Prediktor-konstrukter:\n")
+print(predictor_constructs)
+cat("\nUtfallsspørsmål:", paste(outcome_items, collapse = ", "), "\n")
+```
+
+---
+
+## Steg 4: Beregn gjennomsnittlige cosinusverdier — prediktorskala mot utfallsklynge
+
+For hver prediktorskala henter vi alle spørsmålspar der ett spørsmål tilhører
+skalaen og det andre tilhører utfallsklyngen. Vi beregner gjennomsnittlig
+cosinus over disse parene — både uten og med fortegnskorreksjon.
+
+```{r compute-cosines}
+sem_labelled <- sem |>
+  mutate(
+    Construct1 = construct_map[Item1],
+    Construct2 = construct_map[Item2]
+  )
+
+cosine_summary <- map_dfr(predictor_constructs, function(pred) {
+
+  pairs_1 <- sem_labelled |>
+    filter(Construct1 == pred,
+           Construct2 %in% outcome_constructs)
+
+  pairs_2 <- sem_labelled |>
+    filter(Construct2 == pred,
+           Construct1 %in% outcome_constructs)
+
+  all_pairs <- bind_rows(
+    pairs_1 |> mutate(pred_item = Item1, out_item = Item2),
+    pairs_2 |> mutate(pred_item = Item2, out_item = Item1)
+  )
+
+  is_negative <- pred %in% negative_scales
+
+  tibble(
+    construct        = pred,
+    n_pairs          = nrow(all_pairs),
+    mean_cos_unsigned = mean(all_pairs$OpenAIlarge),
+    mean_cos_signed   = if_else(is_negative,
+                                -mean(all_pairs$OpenAIlarge),
+                                mean(all_pairs$OpenAIlarge))
+  )
+})
+
+cat("Antall cosinus-par per skala:\n")
+print(cosine_summary |> select(construct, n_pairs))
+```
+
+---
+
+## Steg 5: Beregn empiriske skala-utfall-korrelasjoner
+
+```{r empirical-correlations}
+item_data <- raw_aligned |>
+  select(Respondent, all_of(paste0("Item", 1:45)))
+
+scale_means <- map_dfc(predictor_constructs, function(pred) {
+  items <- lookup |>
+    filter(Construct == pred) |>
+    pull(ItemNumber)
+  item_data |>
+    select(all_of(items)) |>
+    rowMeans(na.rm = TRUE) |>
+    tibble::enframe(name = NULL, value = pred)
+})
+
+outcome_mean <- item_data |>
+  select(all_of(outcome_items)) |>
+  rowMeans(na.rm = TRUE)
+
+empirical_r <- map_dfr(predictor_constructs, function(pred) {
+  r <- cor(scale_means[[pred]], outcome_mean, use = "complete.obs")
+  tibble(construct = pred, empirical_r = round(r, 4))
+})
+
+cat("Empiriske skala-utfall-korrelasjoner beregnet.\n")
+print(empirical_r |> arrange(desc(empirical_r)))
+```
+
+---
+
+## Steg 6: Slå sammen og rangér
+
+```{r combine-and-rank}
+results <- cosine_summary |>
+  left_join(empirical_r, by = "construct") |>
+  mutate(
+    label      = scale_labels[construct],
+    type       = scale_type[construct],
+    rank_empirical  = rank(-empirical_r),
+    rank_unsigned   = rank(-mean_cos_unsigned),
+    rank_signed     = rank(-mean_cos_signed),
+    across(c(mean_cos_unsigned, mean_cos_signed, empirical_r),
+           ~round(.x, 4))
+  ) |>
+  arrange(desc(empirical_r))
+
+results |>
+  select(
+    Skala                  = label,
+    Type                   = type,
+    `Empirisk r`           = empirical_r,
+    `Rang (empirisk)`      = rank_empirical,
+    `Cosinus (uten korr.)` = mean_cos_unsigned,
+    `Rang (uten korr.)`    = rank_unsigned,
+    `Cosinus (med korr.)`  = mean_cos_signed,
+    `Rang (med korr.)`     = rank_signed
+  ) |>
+  kable(caption = paste0(
+    "MLQ skala-utfall: empiriske korrelasjoner sammenliknet med ",
+    "semantiske cosinusverdier (med og uten fortegnskorreksjon). ",
+    "Sortert synkende etter empirisk r."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE) |>
+  row_spec(which(results$type == "Transformasjonsledelse"),
+           background = "#eef6ff") |>
+  row_spec(which(results$type == "Passiv ledelse"),
+           background = "#fff0f0")
+```
+
+---
+
+## Steg 7: Rang-korrelasjoner — hvor godt predikerer cosinusverdiene den empiriske rangeringen?
+
+```{r rank-correlations}
+rc_unsigned   <- cor(results$empirical_r, results$mean_cos_unsigned, method = "spearman")
+rc_signed     <- cor(results$empirical_r, results$mean_cos_signed,   method = "spearman")
+rc_pearson_u  <- cor(results$empirical_r, results$mean_cos_unsigned)
+rc_pearson_s  <- cor(results$empirical_r, results$mean_cos_signed)
+
+tibble(
+  Versjon          = c("Cosinus uten korreksjon", "Cosinus med fortegnskorreksjon"),
+  `Spearman rho`   = round(c(rc_unsigned, rc_signed), 4),
+  `Pearson r`      = round(c(rc_pearson_u, rc_pearson_s), 4)
+) |>
+  kable(caption = paste0(
+    "Samsvar mellom semantisk cosinus-rangering og empirisk korrelasjons-",
+    "rangering på tvers av 9 MLQ-prediktorskalaer."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+---
+
+## Steg 8: Visualiseringer
+
+### 8.1 Punktdiagram — empirisk vs. semantisk rangering side om side
+
+```{r dotplot, fig.width=9, fig.height=6}
+results |>
+  select(label, type, empirical_r,
+         unsigned = mean_cos_unsigned,
+         signed   = mean_cos_signed) |>
+  pivot_longer(c(empirical_r, unsigned, signed),
+               names_to  = "source",
+               values_to = "value") |>
+  mutate(
+    source = recode(source,
+      empirical_r = "Empirisk r",
+      unsigned    = "Cosinus (uten korreksjon)",
+      signed      = "Cosinus (med fortegnskorreksjon)"
+    ),
+    source = factor(source, levels = c(
+      "Empirisk r",
+      "Cosinus (uten korreksjon)",
+      "Cosinus (med fortegnskorreksjon)"
+    )),
+    label = fct_reorder(label, value,
+                        .fun = function(x) x[1], .desc = TRUE)
+  ) |>
+  ggplot(aes(x = value, y = label, colour = type, shape = source)) +
+  geom_point(size = 3.5, alpha = 0.9) +
+  geom_vline(xintercept = 0, linetype = "dotted", colour = "grey40") +
+  scale_colour_manual(values = c(
+    "Transformasjonsledelse" = "#2166ac",
+    "Transaksjonsledelse"    = "#4dac26",
+    "Passiv ledelse"         = "#d6604d"
+  )) +
+  scale_shape_manual(values = c(
+    "Empirisk r"                       = 16,
+    "Cosinus (uten korreksjon)"        = 15,
+    "Cosinus (med fortegnskorreksjon)" = 17
+  )) +
+  labs(
+    title    = "Skala–utfall-sammenhenger: empirisk vs. semantisk",
+    subtitle = "Sortert etter empirisk r. Farge = skalatype, form = kilde.",
+    x        = "Verdi (empirisk r eller gjennomsnittlig cosinus)",
+    y        = NULL,
+    colour   = "Skalatype",
+    shape    = "Kilde",
+    caption  = "OpenAI Large-cosinusverdier. N = 1823 respondenter for empirisk r."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "right")
+```
+
+### 8.2 Spredningsplott — empirisk r vs. cosinus uten korreksjon
+
+```{r scatter-unsigned, fig.width=6, fig.height=5}
+ggplot(results, aes(x = mean_cos_unsigned, y = empirical_r,
+                    colour = type, label = label)) +
+  geom_point(size = 3) +
+  geom_smooth(aes(group = 1), method = "lm",
+              colour = "grey40", linewidth = 0.8,
+              se = TRUE) +
+  ggrepel::geom_text_repel(size = 3, max.overlaps = 15) +
+  scale_colour_manual(values = c(
+    "Transformasjonsledelse" = "#2166ac",
+    "Transaksjonsledelse"    = "#4dac26",
+    "Passiv ledelse"         = "#d6604d"
+  )) +
+  labs(
+    title    = "Empirisk r vs. cosinus uten korreksjon (9 prediktorskalaer)",
+    subtitle = paste0("Spearman rho = ", round(rc_unsigned, 3),
+                      "  |  Pearson r = ", round(rc_pearson_u, 3)),
+    x        = "Gjennomsnittlig cosinus mot utfallsspørsmål (uten korreksjon)",
+    y        = "Empirisk Pearson r mot utfalls-komposittet",
+    colour   = "Skalatype",
+    caption  = "Hvert punkt = én MLQ-prediktorskala."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "right")
+```
+
+### 8.3 Spredningsplott — empirisk r vs. cosinus med fortegnskorreksjon
+
+```{r scatter-signed, fig.width=6, fig.height=5}
+ggplot(results, aes(x = mean_cos_signed, y = empirical_r,
+                    colour = type, label = label)) +
+  geom_point(size = 3) +
+  geom_smooth(aes(group = 1), method = "lm",
+              colour = "grey40", linewidth = 0.8,
+              se = TRUE) +
+  ggrepel::geom_text_repel(size = 3, max.overlaps = 15) +
+  scale_colour_manual(values = c(
+    "Transformasjonsledelse" = "#2166ac",
+    "Transaksjonsledelse"    = "#4dac26",
+    "Passiv ledelse"         = "#d6604d"
+  )) +
+  labs(
+    title    = "Empirisk r vs. cosinus med fortegnskorreksjon",
+    subtitle = paste0("Spearman rho = ", round(rc_signed, 3),
+                      "  |  Pearson r = ", round(rc_pearson_s, 3)),
+    x        = "Gjennomsnittlig cosinus mot utfallsspørsmål (med fortegnskorreksjon)",
+    y        = "Empirisk Pearson r mot utfalls-komposittet",
+    colour   = "Skalatype",
+    caption  = "Cosinusverdier for LF og passiv unntakshåndtering er multiplisert med −1."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "right")
+```
+
+---
+
+## Steg 9: A priori-prediksjonstabellen
+
+Denne tabellen viser kjernedemonstrasjonen: den semantiske rangeringen alene,
+utledet utelukkende fra spørsmålstekstene uten responsdata, ved siden av den
+empiriske rangeringen fra de 1823 respondentene. Spørsmålet til leseren er
+enkelt: kunne du forutsett denne rekkefølgen på forhånd?
+
+```{r apriori-table}
+results_sorted <- results |> arrange(rank_signed)
+
+results_sorted |>
+  mutate(
+    rank_diff = as.integer(rank_signed) - as.integer(rank_empirical)
+  ) |>
+  select(
+    Skala                          = label,
+    Type                           = type,
+    `Semantisk rang (m. korr.)`    = rank_signed,
+    `Semantisk rang (u. korr.)`    = rank_unsigned,
+    `Empirisk rang`                = rank_empirical,
+    `Rang-differanse`              = rank_diff
+  ) |>
+  kable(caption = paste0(
+    "A priori semantisk rangering vs. empirisk rangering. ",
+    "Rang-differanse = semantisk rang minus empirisk rang. Null = perfekt overensstemmelse."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE) |>
+  row_spec(which(results_sorted$type == "Transformasjonsledelse"),
+           background = "#eef6ff") |>
+  row_spec(which(results_sorted$type == "Passiv ledelse"),
+           background = "#fff0f0")
+```
+
+---
+
+## Steg 10: Lagre resultater
+
+```{r save}
+write_csv(results, "MLQ_skala_utfall_semantisk.csv")
+cat("Lagret: MLQ_skala_utfall_semantisk.csv\n")
+```

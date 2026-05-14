@@ -1,0 +1,309 @@
+---
+title: "MLQ — aggregeringskurven"
+subtitle: "Steg 4: Replikerer figur 3 i artikkelen, med norsk output"
+author: "Arnulf og Arnason (replikasjon)"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    self-contained: true
+  pdf:
+    toc: true
+    toc-depth: 3
+execute:
+  warning: false
+  message: false
+---
+
+## Oversikt
+
+Dette dokumentet demonstrerer **aggregeringsmekanismen** som ligger til grunn
+for STSR (Den Semantiske Teorien om Spørsmåls-Responser): et svakt semantisk
+signal på individnivå (gjennomsnittlig Op B r ≈ 0,138) forsterkes til et
+sterkt aggregert signal når responser slås sammen på tvers av et økende antall
+respondenter.
+
+Mekanismen virker fordi individuelle idiosynkrasier — genuine holdninger,
+humør, spesifikke atferdsobservasjoner, tilfeldige feil — er stort sett
+ukorrelerte på tvers av respondenter og «vasker hverandre ut» i gjennomsnittet.
+Den semantiske komponenten, derimot, er felles for alle respondenter (alle
+møter de samme spørsmålstekstene) og overlever derfor og dominerer det
+sammenslåtte signalet.
+
+Bootstrap-aggregeringskurven gjør dette empirisk synlig: vi trekker tilfeldige
+delutvalg av økende størrelse N, beregner aggregert korrelasjon mellom
+cosinusverdier og observerte spørsmåls-korrelasjoner for hvert delutvalg, og
+plotter hvordan denne aggregerte r-en vokser med N. Kurven kjøres separat for
+hver kildegruppe for å vise om gruppene konvergerer i ulik takt.
+
+---
+
+## Steg 1: Last inn pakker og data
+
+```{r packages}
+library(tidyverse)
+library(readxl)
+library(knitr)
+library(kableExtra)
+set.seed(2024)
+```
+
+```{r load-data}
+congruence <- read_csv("MLQ_kongruens_STSR.csv", show_col_types = FALSE)
+
+raw    <- read_excel("MLQ_raw_scores_all_by_source.xlsx")
+lookup <- read_excel("MLQ_lookup_table.xlsx")
+sem    <- read_excel("MLQ_semantic_values.xlsx")
+
+source_order  <- c("Below", "Peer", "Self", "Higher")
+source_labels <- c(
+  "Below"  = "Underordnede",
+  "Peer"   = "Sideordnede",
+  "Self"   = "Selv-vurderere",
+  "Higher" = "Overordnede"
+)
+
+congruence <- congruence |>
+  mutate(Source = factor(Source, levels = source_order)) |>
+  filter(!is.na(Source))
+```
+
+---
+
+## Steg 2: Reproduser dataforberedelses-pipelinen
+
+```{r data-prep}
+id_to_num <- deframe(select(lookup, ItemScaleID, ItemNumber))
+
+raw_aligned <- raw |>
+  rename(any_of(setNames(names(id_to_num), id_to_num))) |>
+  select(Respondent, Source, all_of(paste0("Item", 1:45))) |>
+  mutate(Source = str_trim(Source)) |>
+  filter(str_length(Source) < 20)
+
+negative_scales <- c("Laissez_Faire", "Mgmnt_By_Exception_Passive")
+construct_map   <- deframe(select(lookup, ItemNumber, Construct))
+
+excluded_items <- lookup |>
+  filter(Construct %in% negative_scales) |>
+  pull(ItemNumber)
+
+retained_items <- paste0("Item", 1:45)[
+  !paste0("Item", 1:45) %in% excluded_items
+]
+
+raw_pos <- raw_aligned |>
+  select(Respondent, Source, all_of(retained_items)) |>
+  mutate(Source = factor(Source, levels = source_order)) |>
+  filter(!is.na(Source))
+
+if ("Apple_NL " %in% names(sem)) sem <- sem |> rename(Apple_NL = `Apple_NL `)
+
+sem_pos <- sem |>
+  filter(!Item1 %in% excluded_items,
+         !Item2 %in% excluded_items) |>
+  select(Item1, Item2, cosine = OpenAIlarge)
+
+cosine_vec <- sem_pos$cosine
+
+cat("Respondenter:", nrow(raw_pos), "\n")
+cat("Beholdte spørsmål:", length(retained_items), "\n")
+cat("Cosinus-par:", nrow(sem_pos), "\n")
+```
+
+---
+
+## Steg 3: Hjelpefunksjon — aggregert r for et sett respondenter
+
+```{r helper-function}
+item_matrix <- raw_pos |>
+  select(all_of(retained_items)) |>
+  as.matrix()
+
+compute_aggregate_r <- function(row_indices) {
+  sub_mat <- item_matrix[row_indices, , drop = FALSE]
+  if (nrow(sub_mat) < 2) return(NA_real_)
+
+  cor_mat <- cor(sub_mat, use = "pairwise.complete.obs")
+
+  cor_long <- cor_mat |>
+    as.data.frame() |>
+    rownames_to_column("row_id") |>
+    pivot_longer(-row_id, names_to = "Item2", values_to = "r") |>
+    rename(Item1 = row_id) |>
+    mutate(
+      num1 = as.integer(str_remove(Item1, "Item")),
+      num2 = as.integer(str_remove(Item2, "Item"))
+    ) |>
+    filter(num2 - num1 > 0) |>
+    select(-num1, -num2)
+
+  merged <- sem_pos |>
+    left_join(cor_long, by = c("Item1", "Item2"))
+
+  cor(merged$cosine, merged$r, use = "complete.obs")
+}
+
+full_r <- compute_aggregate_r(seq_len(nrow(item_matrix)))
+cat(sprintf("Aggregert r på fullt utvalg: %.4f\n", full_r))
+```
+
+---
+
+## Steg 4: Bootstrap-aggregeringskurve — fullt utvalg
+
+```{r bootstrap-full, cache=FALSE}
+sample_sizes <- c(5, 10, 20, 30, 50, 75, 100, 150, 200, 300,
+                  400, 500, 750, 1000, 1250, 1500, 1823)
+n_boot       <- 200
+
+n_total <- nrow(item_matrix)
+
+boot_full <- map_dfr(sample_sizes, function(n) {
+  reps <- map_dbl(seq_len(n_boot), function(b) {
+    idx <- sample(n_total, size = min(n, n_total), replace = FALSE)
+    compute_aggregate_r(idx)
+  })
+  tibble(
+    n        = n,
+    mean_r   = mean(reps,              na.rm = TRUE),
+    sd_r     = sd(reps,                na.rm = TRUE),
+    ci_low   = quantile(reps, .025,    na.rm = TRUE),
+    ci_high  = quantile(reps, .975,    na.rm = TRUE),
+    source   = "Alle respondenter"
+  )
+})
+
+cat("Bootstrap ferdig. Utvalgsstørrelser evaluert:", length(sample_sizes), "\n")
+```
+
+---
+
+## Steg 5: Bootstrap-aggregeringskurver per kildegruppe
+
+```{r bootstrap-by-source, cache=FALSE}
+boot_by_source <- map_dfr(source_order, function(src) {
+  src_rows <- which(raw_pos$Source == src)
+  n_src    <- length(src_rows)
+
+  sizes_src <- sample_sizes[sample_sizes <= n_src]
+  if (n_src < max(sample_sizes)) sizes_src <- c(sizes_src, n_src)
+
+  map_dfr(sizes_src, function(n) {
+    reps <- map_dbl(seq_len(n_boot), function(b) {
+      idx <- sample(src_rows, size = n, replace = FALSE)
+      compute_aggregate_r(idx)
+    })
+    tibble(
+      n       = n,
+      mean_r  = mean(reps,           na.rm = TRUE),
+      sd_r    = sd(reps,             na.rm = TRUE),
+      ci_low  = quantile(reps, .025, na.rm = TRUE),
+      ci_high = quantile(reps, .975, na.rm = TRUE),
+      source  = source_labels[src]
+    )
+  })
+})
+```
+
+---
+
+## Steg 6: Plott
+
+### 6.1 Aggregeringskurve, fullt utvalg
+
+```{r plot-full, fig.width=8, fig.height=5}
+indiv_mean_B <- mean(congruence$congr_B, na.rm = TRUE)
+
+ggplot(boot_full, aes(x = n, y = mean_r)) +
+  geom_ribbon(aes(ymin = ci_low, ymax = ci_high),
+              fill = "#2166ac", alpha = 0.2) +
+  geom_line(colour = "#2166ac", linewidth = 1) +
+  geom_point(colour = "#2166ac", size = 1.5) +
+  geom_hline(yintercept = indiv_mean_B, linetype = "dashed",
+             colour = "firebrick", linewidth = 0.7) +
+  geom_hline(yintercept = full_r, linetype = "dotted",
+             colour = "grey30", linewidth = 0.7) +
+  annotate("text", x = 1600, y = indiv_mean_B + 0.018,
+           label = paste0("Gj.snittlig Op B individnivå = ",
+                          round(indiv_mean_B, 3)),
+           colour = "firebrick", size = 3.2) +
+  annotate("text", x = 1600, y = full_r + 0.018,
+           label = paste0("Aggregert r, fullt utvalg = ",
+                          round(full_r, 3)),
+           colour = "grey30", size = 3.2) +
+  scale_x_continuous(breaks = c(5, 10, 20, 50, 100, 200,
+                                  500, 1000, 1823)) +
+  labs(
+    title    = "Aggregeringskurven: semantisk signal som funksjon av utvalgsstørrelse",
+    subtitle = paste0(
+      "Bootstrap-gjennomsnitt r (N = ", n_boot, " replikasjoner per punkt). ",
+      "Skygge = 95 % konfidensintervall."
+    ),
+    x        = "Antall respondenter aggregert",
+    y        = "Aggregert r (cosinus vs. observerte korrelasjoner)",
+    caption  = paste0(
+      "Rød stiplet = gj.snittlig Op B-kongruens på individnivå. ",
+      "Prikket = aggregert r, fullt utvalg. ",
+      "OpenAI Large, uten fortegnskorreksjon, 37-spørsmåls-manifold."
+    )
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank())
+```
+
+### 6.2 Aggregeringskurver per kildegruppe (figur 3 i artikkelen)
+
+```{r plot-by-source, fig.width=9, fig.height=6}
+source_colours <- c(
+  "Underordnede"   = "#2166ac",
+  "Sideordnede"    = "#4dac26",
+  "Selv-vurderere" = "#d6604d",
+  "Overordnede"    = "#8e44ad"
+)
+
+ggplot(boot_by_source,
+       aes(x = n, y = mean_r,
+           colour = source, fill = source)) +
+  geom_ribbon(aes(ymin = ci_low, ymax = ci_high),
+              alpha = 0.15, colour = NA) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 1.5) +
+  geom_hline(yintercept = indiv_mean_B, linetype = "dashed",
+             colour = "grey40", linewidth = 0.5) +
+  scale_colour_manual(values = source_colours) +
+  scale_fill_manual(values   = source_colours) +
+  scale_x_continuous(breaks = c(5, 10, 20, 50, 100,
+                                  200, 300, 500, 685)) +
+  labs(
+    title    = "Aggregeringskurver per kildegruppe",
+    subtitle = paste0(
+      "Bootstrap-gjennomsnitt r (N = ", n_boot,
+      " replikasjoner). Skygge = 95 % konfidensintervall."
+    ),
+    x        = "Antall respondenter aggregert",
+    y        = "Aggregert r (cosinus vs. observerte korrelasjoner)",
+    colour   = "Kildegruppe",
+    fill     = "Kildegruppe",
+    caption  = paste0(
+      "Grå stiplet = gj.snittlig Op B på individnivå. ",
+      "Kurvene slutter ved hver gruppes maksimale N. ",
+      "OpenAI Large, uten fortegnskorreksjon, 37-spørsmåls-manifold."
+    )
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(),
+        legend.position  = "right")
+```
+
+---
+
+## Steg 7: Lagre output
+
+```{r save}
+write_csv(boot_full,      "MLQ_bootstrap_full.csv")
+write_csv(boot_by_source, "MLQ_bootstrap_per_kilde.csv")
+cat("Lagret bootstrap-resultater (full + per kilde).\n")
+```
