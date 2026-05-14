@@ -69,9 +69,9 @@ library(kableExtra)
 ```
 
 ```{r load-data}
-raw    <- read_excel("MLQ_raw_scores_all_by_source.xlsx")
-lookup <- read_excel("MLQ_lookup_table.xlsx")
-sem    <- read_excel("MLQ_semantic_values.xlsx")
+raw    <- read_excel("../data/MLQ_raw_scores_all_by_source.xlsx")
+lookup <- read_excel("../data/MLQ_lookup_table.xlsx")
+sem    <- read_excel("../data/MLQ_semantic_values.xlsx")
 ```
 
 ---

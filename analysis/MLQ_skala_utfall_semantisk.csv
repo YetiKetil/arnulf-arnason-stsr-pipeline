@@ -1,0 +1,10 @@
+construct,n_pairs,mean_cos_unsigned,mean_cos_signed,empirical_r,label,type,rank_empirical,rank_unsigned,rank_signed
+Idealized_Influence_Attributions,36,0.3084,0.3084,0.7869,Idealisert innflytelse (tilskrevet),Transformasjonsledelse,1,3,3
+Inspiring_Motivation,36,0.3019,0.3019,0.6982,Inspirerende motivasjon,Transformasjonsledelse,2,4,4
+Intellectual_Stimulation,36,0.2664,0.2664,0.6979,Intellektuell stimulering,Transformasjonsledelse,3,5,5
+Conditional_Reward,36,0.3228,0.3228,0.6787,Betinget belønning,Transaksjonsledelse,4,1,1
+Individualized_Consideration,36,0.3095,0.3095,0.6538,Individuell omtanke,Transformasjonsledelse,5,2,2
+Idealized_Influence_Behavior,36,0.2518,0.2518,0.6223,Idealisert innflytelse (atferd),Transformasjonsledelse,6,6,6
+Mgmnt_By_Exception_Active,36,0.2264,0.2264,0.0753,Aktiv unntakshåndtering,Transaksjonsledelse,7,7,7
+Mgmnt_By_Exception_Passive,36,0.1978,-0.1978,-0.4149,Passiv unntakshåndtering,Passiv ledelse,8,8,9
+Laissez_Faire,36,0.1867,-0.1867,-0.4457,La-det-skure-ledelse,Passiv ledelse,9,9,8

@@ -74,7 +74,7 @@ Se `orchestrator/README.md` for arkitektur og oppsett.
 Se `CITATION.cff` eller sit slik:
 
 > Arnulf, J. K. og Arnason, T. (2026). Å stå på skuldrene til dverger.
-> *MAGMA*, 03/2026. Repository: https://github.com/<user>/arnulf-arnason-stsr-pipeline
+> *MAGMA*, 03/2026. Repository: https://github.com/YetiKetil/arnulf-arnason-stsr-pipeline
 
 ## Kontakt
 

@@ -10,7 +10,7 @@ authors:
   - family-names: Arnason
     given-names: Thordur
     affiliation: BI Norwegian Business School
-repository-code: "https://github.com/<user>/arnulf-arnason-stsr-pipeline"
+repository-code: "https://github.com/<YetiKetil/arnulf-arnason-stsr-pipeline"
 license: MIT
 preferred-citation:
   type: article
