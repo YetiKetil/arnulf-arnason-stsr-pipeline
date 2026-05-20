@@ -293,32 +293,8 @@ map_dfr(models, fit_by_type) |>
   kable_styling(bootstrap_options = "striped", full_width = FALSE)
 ```
 
----
 
-## Step 6: Comparison with signed aggregate analysis
-
-```{r comparison-table}
-tribble(
-  ~Version,                   ~Items, ~Pairs, ~`M1 R²`, ~`M2 R²`,
-  "No negatives, 37 items (this doc, Step 5)", 37L, 666L,    round(results$R2[results$model=="OpenAIlarge" & results$spec=="M1: cosine only"], 3),  round(results$R2[results$model=="OpenAIlarge" & results$spec=="M2: + construct pair"], 3),
-  "Signed, 45 items (Step 7 below)",            45L, 990L,    round(m123_results$R2[m123_results$spec=="M1: cosine only"], 3),  round(m123_results$R2[m123_results$spec=="M3: + construct_pair (full identity)"], 3)
-) |>
-  kable(caption = paste0(
-    "Summary comparison across aggregate analysis versions.",
-    " Fill in unsigned M1/M2 from Step 1 unsigned output."
-  )) |>
-  kable_styling(bootstrap_options = "striped", full_width = FALSE)
-```
-
-The no-negatives M1 R² is the honest benchmark: how much variance in
-observed item correlations is predicted by item-text similarity alone,
-without any theoretical sign assignments. The gap between this figure and
-the signed M1 R² = 0.731 directly quantifies the sign-correction inflation
-at the aggregate level, mirroring what we found at the person level.
-
----
-
-## Step 7: Signed analysis — full 45 items with theoretical polarity correction
+## Step 6: Signed analysis — full 45 items with theoretical polarity correction
 
 This step extends the analysis to all 45 MLQ items by applying a theoretically
 motivated sign correction: cosines between items in Laissez-Faire / MBE-Passive
@@ -447,6 +423,30 @@ appropriate for inferential claims. Future work should incorporate
 dependence-aware inference. The descriptive R² progression
 (M1 → M2 → M3 ≈ 0.73 → 0.73 → 0.92) is robust as a description of how much
 explanatory power each layer adds.
+
+---
+---
+
+## Step 7: Comparison with signed aggregate analysis
+
+```{r comparison-table}
+tribble(
+  ~Version,                   ~Items, ~Pairs, ~`M1 R²`, ~`M2 R²`,
+  "No negatives, 37 items (Step 5)", 37L, 666L,    round(results$R2[results$model=="OpenAIlarge" & results$spec=="M1: cosine only"], 3),  round(results$R2[results$model=="OpenAIlarge" & results$spec=="M2: + construct pair"], 3),
+  "Signed, 45 items (Step 6 above)",            45L, 990L,    round(m123_results$R2[m123_results$spec=="M1: cosine only"], 3),  round(m123_results$R2[m123_results$spec=="M3: + construct_pair (full identity)"], 3)
+) |>
+  kable(caption = paste0(
+    "Summary comparison across aggregate analysis versions. The signed row",
+    " reproduces the article's main M1/M3 numbers."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+The no-negatives M1 R² is the honest benchmark: how much variance in
+observed item correlations is predicted by item-text similarity alone,
+without any theoretical sign assignments. The gap between this figure and
+the signed M1 R² = 0.731 directly quantifies the sign-correction inflation
+at the aggregate level, mirroring what we found at the person level.
 
 ---
 
