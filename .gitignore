@@ -34,3 +34,7 @@ analysis/*.pdf
 # Secrets — never commit
 *api_key*
 *.pem
+
+data/MLQ_lookup_table_full.xlsx
+data/mine_mlq_items.csv
+data/MLQ_items_*.csv

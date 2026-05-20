@@ -1,0 +1,446 @@
+---
+title: "MLQ Person-Level Semantic Congruence"
+subtitle: "Step 4: The aggregation curve — how the semantic signal emerges"
+author: "Analysis"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    self-contained: true
+execute:
+  warning: false
+  message: false
+---
+
+## Overview
+
+This document demonstrates the **aggregation mechanism** at the heart of the
+Semantic Theory of Survey Response (STSR): a weak individual-level semantic
+signal (mean Op B r ≈ 0.138) amplifies into a strong aggregate-level signal
+(r ≈ 0.475) as responses are pooled across increasing numbers of respondents.
+
+The mechanism works because individual idiosyncrasies — genuine attitudes,
+mood, specific behavioural observations, random error — are largely
+uncorrelated across respondents and cancel out when averaged. The semantic
+component, by contrast, is shared across all respondents (every respondent
+faces the same item texts) and therefore survives and dominates the pooled
+signal.
+
+The bootstrap aggregation curve makes this visible empirically: we draw
+random subsamples of increasing size N, compute the aggregate correlation
+between cosines and observed item correlations for each subsample, and plot
+how this aggregate r grows with N. The curve is run separately for each
+source group to show whether groups converge at different rates.
+
+---
+
+## Step 1: Load packages and data
+
+```{r packages}
+library(tidyverse)
+library(readxl)
+library(knitr)
+library(kableExtra)
+set.seed(2024)
+```
+
+```{r load-data}
+# Congruence file for source group membership
+congruence <- read_csv("MLQ_congruence_STSR.csv",
+                       show_col_types = FALSE)
+
+# Raw scores for computing aggregate correlations at each N
+raw    <- read_excel("../data/MLQ_raw_scores_all_by_source.xlsx")
+lookup <- read_excel("../data/MLQ_lookup_table.xlsx")
+sem    <- read_excel("../data/MLQ_semantic_values.xlsx")
+
+source_order <- c("Below", "Peer", "Self", "Higher")
+
+congruence <- congruence |>
+  mutate(Source = factor(Source, levels = source_order)) |>
+  filter(!is.na(Source))
+```
+
+---
+
+## Step 2: Reproduce the data preparation pipeline
+
+```{r data-prep}
+id_to_num <- deframe(select(lookup, ItemScaleID, ItemNumber))
+
+raw_aligned <- raw |>
+  rename(any_of(setNames(names(id_to_num), id_to_num))) |>
+  select(Respondent, Source, all_of(paste0("Item", 1:45))) |>
+  mutate(Source = str_trim(Source)) |>
+  filter(str_length(Source) < 20)
+
+negative_scales <- c("Laissez_Faire", "Mgmnt_By_Exception_Passive")
+construct_map   <- deframe(select(lookup, ItemNumber, Construct))
+
+excluded_items <- lookup |>
+  filter(Construct %in% negative_scales) |>
+  pull(ItemNumber)
+
+retained_items <- paste0("Item", 1:45)[
+  !paste0("Item", 1:45) %in% excluded_items
+]
+
+raw_pos <- raw_aligned |>
+  select(Respondent, Source, all_of(retained_items)) |>
+  mutate(Source = factor(Source, levels = source_order)) |>
+  filter(!is.na(Source))
+
+# Cosines — OpenAI Large, unsigned
+if ("Apple_NL " %in% names(sem)) sem <- sem |> rename(Apple_NL = `Apple_NL `)
+
+sem_pos <- sem |>
+  filter(!Item1 %in% excluded_items,
+         !Item2 %in% excluded_items) |>
+  select(Item1, Item2, cosine = OpenAIlarge)
+
+cosine_vec <- sem_pos$cosine
+
+cat("Respondents:", nrow(raw_pos), "\n")
+cat("Retained items:", length(retained_items), "\n")
+cat("Cosine pairs:", nrow(sem_pos), "\n")
+```
+
+---
+
+## Step 3: Helper function — aggregate r for a set of respondents
+
+For a given set of row indices, this function:
+
+1. Computes the mean item response across those respondents (pairwise complete)
+2. Reshapes to a 666-element correlation vector
+3. Correlates with the cosine vector
+
+```{r helper-function}
+item_matrix <- raw_pos |>
+  select(all_of(retained_items)) |>
+  as.matrix()
+
+compute_aggregate_r <- function(row_indices) {
+  # Subset and compute pairwise correlations
+  sub_mat <- item_matrix[row_indices, , drop = FALSE]
+  if (nrow(sub_mat) < 2) return(NA_real_)
+
+  cor_mat <- cor(sub_mat, use = "pairwise.complete.obs")
+
+  # Reshape to long format — upper triangle, numeric ordering
+  cor_long <- cor_mat |>
+    as.data.frame() |>
+    rownames_to_column("row_id") |>
+    pivot_longer(-row_id, names_to = "Item2", values_to = "r") |>
+    rename(Item1 = row_id) |>
+    mutate(
+      num1 = as.integer(str_remove(Item1, "Item")),
+      num2 = as.integer(str_remove(Item2, "Item"))
+    ) |>
+    filter(num2 - num1 > 0) |>
+    select(-num1, -num2)
+
+  # Join with cosines in matching order
+  merged <- sem_pos |>
+    left_join(cor_long, by = c("Item1", "Item2"))
+
+  cor(merged$cosine, merged$r, use = "complete.obs")
+}
+
+# Verify on full sample
+full_r <- compute_aggregate_r(seq_len(nrow(item_matrix)))
+cat(sprintf("Full-sample aggregate r: %.4f  (expected ~0.4748)\n", full_r))
+```
+
+---
+
+## Step 4: Bootstrap aggregation curve — full sample
+
+Sample sizes to evaluate, chosen to give dense coverage at small N and
+sparser coverage at large N where the curve has flattened.
+
+```{r bootstrap-full, cache=FALSE}
+sample_sizes <- c(5, 10, 20, 30, 50, 75, 100, 150, 200, 300,
+                  400, 500, 750, 1000, 1250, 1500, 1823)
+n_boot       <- 200   # bootstrap replicates per sample size
+
+n_total <- nrow(item_matrix)
+
+boot_full <- map_dfr(sample_sizes, function(n) {
+  reps <- map_dbl(seq_len(n_boot), function(b) {
+    idx <- sample(n_total, size = min(n, n_total), replace = FALSE)
+    compute_aggregate_r(idx)
+  })
+  tibble(
+    n        = n,
+    mean_r   = mean(reps,              na.rm = TRUE),
+    sd_r     = sd(reps,                na.rm = TRUE),
+    ci_low   = quantile(reps, .025,    na.rm = TRUE),
+    ci_high  = quantile(reps, .975,    na.rm = TRUE),
+    source   = "All respondents"
+  )
+})
+
+cat("Bootstrap complete. Sample sizes evaluated:", length(sample_sizes), "\n")
+```
+
+---
+
+## Step 5: Bootstrap aggregation curves by source group
+
+```{r bootstrap-by-source, cache=FALSE}
+source_sizes <- raw_pos |>
+  count(Source) |>
+  deframe()
+
+cat("Source group sizes:\n")
+print(source_sizes)
+
+# For each source group use sample sizes up to that group's N
+boot_by_source <- map_dfr(source_order, function(src) {
+  src_rows <- which(raw_pos$Source == src)
+  n_src    <- length(src_rows)
+
+  # Sample sizes for this group — cap at group N
+  sizes_src <- sample_sizes[sample_sizes <= n_src]
+  if (n_src < max(sample_sizes)) sizes_src <- c(sizes_src, n_src)
+
+  map_dfr(sizes_src, function(n) {
+    reps <- map_dbl(seq_len(n_boot), function(b) {
+      idx <- sample(src_rows, size = n, replace = FALSE)
+      compute_aggregate_r(idx)
+    })
+    tibble(
+      n       = n,
+      mean_r  = mean(reps,           na.rm = TRUE),
+      sd_r    = sd(reps,             na.rm = TRUE),
+      ci_low  = quantile(reps, .025, na.rm = TRUE),
+      ci_high = quantile(reps, .975, na.rm = TRUE),
+      source  = src
+    )
+  })
+})
+
+cat("By-source bootstrap complete.\n")
+```
+
+---
+
+## Step 6: Plots
+
+### 6.1 Full-sample aggregation curve
+
+```{r plot-full, fig.width=8, fig.height=5}
+# Reference lines
+indiv_mean_B <- mean(congruence$congr_B, na.rm = TRUE)
+
+ggplot(boot_full, aes(x = n, y = mean_r)) +
+  geom_ribbon(aes(ymin = ci_low, ymax = ci_high),
+              fill = "#2166ac", alpha = 0.2) +
+  geom_line(colour = "#2166ac", linewidth = 1) +
+  geom_point(colour = "#2166ac", size = 1.5) +
+  geom_hline(yintercept = indiv_mean_B, linetype = "dashed",
+             colour = "firebrick", linewidth = 0.7) +
+  geom_hline(yintercept = full_r, linetype = "dotted",
+             colour = "grey30", linewidth = 0.7) +
+  annotate("text", x = 1600, y = indiv_mean_B + 0.018,
+           label = paste0("Mean individual Op B = ",
+                          round(indiv_mean_B, 3)),
+           colour = "firebrick", size = 3.2) +
+  annotate("text", x = 1600, y = full_r + 0.018,
+           label = paste0("Full sample r = ",
+                          round(full_r, 3)),
+           colour = "grey30", size = 3.2) +
+  scale_x_continuous(breaks = c(5, 10, 20, 50, 100, 200,
+                                  500, 1000, 1823)) +
+  labs(
+    title    = "The aggregation curve: semantic signal as a function of sample size",
+    subtitle = paste0(
+      "Bootstrap mean r (N = ", n_boot, " replicates per point). ",
+      "Shaded = 95% CI."
+    ),
+    x        = "Number of respondents pooled",
+    y        = "Aggregate r (cosine vs observed correlations)",
+    caption  = paste0(
+      "Red dashed = mean individual Op B congruence. ",
+      "Dotted = full-sample aggregate r. ",
+      "OpenAI Large, unsigned, 37-item manifold."
+    )
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank())
+```
+
+### 6.2 Aggregation curves by source group
+
+```{r plot-by-source, fig.width=9, fig.height=6}
+source_colours <- c(
+  "Below"  = "#2166ac",
+  "Peer"   = "#4dac26",
+  "Self"   = "#d6604d",
+  "Higher" = "#8e44ad"
+)
+
+ggplot(boot_by_source,
+       aes(x = n, y = mean_r,
+           colour = source, fill = source)) +
+  geom_ribbon(aes(ymin = ci_low, ymax = ci_high),
+              alpha = 0.15, colour = NA) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 1.5) +
+  geom_hline(yintercept = indiv_mean_B, linetype = "dashed",
+             colour = "grey40", linewidth = 0.5) +
+  scale_colour_manual(values = source_colours) +
+  scale_fill_manual(values   = source_colours) +
+  scale_x_continuous(breaks = c(5, 10, 20, 50, 100,
+                                  200, 300, 500, 685)) +
+  labs(
+    title    = "Aggregation curves by rater source group",
+    subtitle = paste0(
+      "Bootstrap mean r (N = ", n_boot, " replicates). Shaded = 95% CI."
+    ),
+    x        = "Number of respondents pooled",
+    y        = "Aggregate r (cosine vs observed correlations)",
+    colour   = "Source",
+    fill     = "Source",
+    caption  = paste0(
+      "Grey dashed = mean individual Op B. ",
+      "Curves end at each group's maximum N. ",
+      "OpenAI Large, unsigned, 37-item manifold."
+    )
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(),
+        legend.position  = "right")
+```
+
+### 6.3 Combined plot: full sample with source group overlay
+
+```{r plot-combined, fig.width=9, fig.height=6}
+ggplot() +
+  # Source group curves (lighter, thinner)
+  geom_line(data = boot_by_source,
+            aes(x = n, y = mean_r,
+                colour = source, group = source),
+            linewidth = 0.7, alpha = 0.7) +
+  # Full sample curve (bold, on top)
+  geom_ribbon(data = boot_full,
+              aes(x = n, ymin = ci_low, ymax = ci_high),
+              fill = "grey40", alpha = 0.15) +
+  geom_line(data = boot_full,
+            aes(x = n, y = mean_r),
+            colour = "grey20", linewidth = 1.2) +
+  geom_hline(yintercept = indiv_mean_B,
+             linetype = "dashed", colour = "grey50",
+             linewidth = 0.6) +
+  scale_colour_manual(values = source_colours) +
+  scale_x_continuous(breaks = c(5, 10, 20, 50, 100,
+                                  200, 500, 1000, 1823)) +
+  labs(
+    title    = "Semantic signal aggregation: full sample and by source group",
+    subtitle = "Bold black = all respondents. Coloured = individual source groups.",
+    x        = "Number of respondents pooled",
+    y        = "Aggregate r (cosine vs observed correlations)",
+    colour   = "Source",
+    caption  = "Grey dashed = mean individual Op B congruence."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(),
+        legend.position  = "right")
+```
+
+---
+
+## Step 7: Numerical summary of the aggregation curve
+
+```{r curve-summary}
+# Key sample sizes for the summary table
+key_sizes <- c(5, 10, 20, 50, 100, 200, 500, 1000, 1823)
+
+boot_full |>
+  filter(n %in% key_sizes) |>
+  mutate(across(c(mean_r, sd_r, ci_low, ci_high), ~round(.x, 4))) |>
+  select(n, mean_r, sd_r, ci_low, ci_high) |>
+  kable(caption = paste0(
+    "Aggregation curve: mean aggregate r by sample size (full sample). ",
+    "CI = 2.5th to 97.5th percentile across ",
+    n_boot, " bootstrap replicates."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+```{r source-curve-summary}
+# Summary at key sizes for each source group
+boot_by_source |>
+  filter(n %in% c(5, 10, 20, 50, 100, 200, 500)) |>
+  mutate(mean_r = round(mean_r, 4),
+         ci_low = round(ci_low, 4),
+         ci_high = round(ci_high, 4)) |>
+  select(source, n, mean_r, ci_low, ci_high) |>
+  arrange(source, n) |>
+  kable(caption = "Aggregation curves by source group at selected sample sizes.") |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+---
+
+## Step 8: How many respondents are needed?
+
+A practical question for the article: at what N does the aggregate signal
+stabilise — meaning additional respondents add little further predictability?
+
+```{r stabilisation}
+# Find N where mean_r first exceeds 80%, 90%, 95% of full_r
+thresholds <- c(0.50, 0.70, 0.80, 0.90, 0.95)
+
+map_dfr(thresholds, function(thresh) {
+  target <- full_r * thresh
+  row    <- boot_full |>
+    filter(mean_r >= target) |>
+    slice(1)
+  tibble(
+    threshold_pct   = paste0(round(thresh * 100), "% of full-sample r"),
+    target_r        = round(target, 4),
+    n_needed        = if (nrow(row) > 0) row$n else NA_integer_,
+    achieved_mean_r = if (nrow(row) > 0) round(row$mean_r, 4) else NA_real_
+  )
+}) |>
+  kable(caption = paste0(
+    "Sample size needed to achieve each threshold of the full-sample r = ",
+    round(full_r, 4), "."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+---
+
+## Step 9: Save bootstrap results
+
+```{r save}
+write_csv(boot_full,       "MLQ_bootstrap_full.csv")
+write_csv(boot_by_source,  "MLQ_bootstrap_by_source.csv")
+cat("Saved: MLQ_bootstrap_full.csv\n")
+cat("Saved: MLQ_bootstrap_by_source.csv\n")
+```
+
+---
+
+## Summary
+
+This step has demonstrated the aggregation mechanism empirically with three
+key quantitative anchors:
+
+- **Mean individual Op B congruence:** r ≈ 0.138 — the signal present in
+  a single respondent's response profile
+- **Full-sample aggregate r:** r ≈ 0.475 — the signal after pooling 1823
+  respondents, a 3.44x amplification
+- **Stabilisation N:** the sample size at which the aggregate signal reaches
+  80–90% of its asymptote — a practical guide for how many respondents a
+  researcher needs to recover the semantic structure reliably
+
+The by-source curves show whether different observer groups converge toward
+the same asymptote at different rates, which would indicate group differences
+in the consistency of semantic processing beyond what the individual
+congruence scores alone revealed.

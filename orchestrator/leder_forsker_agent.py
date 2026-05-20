@@ -1,19 +1,18 @@
 """
 leder_forsker_agent.py
 
-Orchestrator-agent for replikasjon av Arnulf og Arnason (2026), «Skuldrene til
-dverger». Agenten bruker Anthropic Claude med tool use for å koordinere
-embedding-henting, Quarto-rendering, kritikk fra en sekundær rolle, og
-kontrollerte stopp-punkter for menneskelig godkjenning ved hvert epistemisk
-valgpunkt.
+Orchestrator-agent for replikasjon av Arnulf og Arnason (2026), «Det
+epistemiske valget». Agenten bruker Anthropic Claude med tool use for å
+koordinere embedding-henting, Quarto-rendering, kritikk fra en sekundær
+rolle, og kontrollerte stopp-punkter for menneskelig godkjenning ved hvert
+epistemisk valgpunkt.
 
 Denne modulen oppfyller spesialnummerets fem agentkriterier:
     (i)   mottar mål formulert i naturlig språk        — argumenter til main()
     (ii)  bryter målet ned i deloppgaver               — Claude sin planlegging
     (iii) henter og kombinerer informasjon             — embedding-/Quarto-tools
     (iv)  kaller digitale verktøy                      — tool use-API
-    (v)   utfører handlinger som endrer arbeidets tilstand
-                                                       — kun etter godkjent
+    (v)   utfører handlinger som blir veivalg          — kun etter godkjent
                                                          epistemisk valgpunkt
 
 Kjøring:
@@ -21,9 +20,15 @@ Kjøring:
     export OPENAI_API_KEY=...
     export VOYAGE_API_KEY=...
     export GEMINI_API_KEY=...     # valgfri
-    python leder_forsker_agent.py --goal "Replikér MLQ-STSR-analysen på vårt datasett" \\
-                                   --data data/MLQ_raw_scores.xlsx \\
-                                   --out runs/2026_replikasjon
+    python leder_forsker_agent.py \\
+        --goal "Replikér MLQ-STSR-analysen på vårt datasett" \\
+        --data ../data/MLQ_lookup_table_full.xlsx \\
+        --out runs/2026_replikasjon
+
+Merk at `--data` peker på lookup-tabellen som inneholder ItemNumber og
+ItemText. Bruk `scripts/add_mlq_items.py` for å bygge denne filen lokalt med
+dine egne MLQ-spørsmålstekster (lookup-tabellen i Git inneholder ikke
+ItemText, av lisenshensyn — se docs/mlq_licensing.md).
 """
 from __future__ import annotations
 import argparse
@@ -38,16 +43,23 @@ from tools.critic_tool import critique
 from tools.human_tool import request_human_approval
 
 
+# Modell-identifikator som matcher artikkelens appendiks A.
+ORCHESTRATOR_MODEL = "claude-sonnet-4-5"
+
+
 # ------------------------- Verktøy-skjema for Claude -------------------------
 
 TOOL_SCHEMAS = [
     {
         "name": "compute_embeddings",
-        "description": "Hent cosinus-likhets-estimater fra en embedding-modell.",
+        "description": (
+            "Hent cosinus-likhets-estimater fra en embedding-modell. "
+            "items_file kan være xlsx eller csv med kolonner ItemNumber og ItemText."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "items_file": {"type": "string", "description": "CSV med MLQ-spørsmål"},
+                "items_file": {"type": "string", "description": "Lookup-fil med MLQ-spørsmål"},
                 "model": {
                     "type": "string",
                     "enum": ["openai-large", "openai-small", "voyage-3", "apple-nl"],
@@ -86,7 +98,7 @@ TOOL_SCHEMAS = [
         "name": "request_human_approval",
         "description": (
             "Stopp og be om menneskelig godkjenning ved et epistemisk valgpunkt. "
-            "Må kalles før agenten endrer arbeidets tilstand på et nytt nivå "
+            "Må kalles før agenten endrer arbeidets veivalg på et nytt nivå "
             "(etter polaritetsvalg, modellsekvens, nivåskifte osv.)."
         ),
         "input_schema": {
@@ -148,7 +160,7 @@ De seks epistemiske valgpunktene er:
   - verification:        Har et menneske kontrollert at koden gjorde det rette?
 
 Du har frihet til å være proaktiv på utforskning, kode-generering og kritikk.
-Du har IKKE frihet til å endre arbeidets tilstand på en ny nivå (f.eks. fra
+Du har IKKE frihet til å endre arbeidets veivalg på et nytt nivå (f.eks. fra
 embeddings til M3-modeller, eller fra M3 til individnivå) uten først å kalle
 request_human_approval på det relevante valgpunktet.
 
@@ -167,7 +179,10 @@ def run_agent(goal: str, data_file: str, out_dir: str) -> None:
     log_file = str(out_path / "agent_log.jsonl")
 
     client = Anthropic()
-    messages = [{"role": "user", "content": f"Mål: {goal}\nData: {data_file}\nUtmappe: {out_dir}"}]
+    messages = [{
+        "role": "user",
+        "content": f"Mål: {goal}\nData: {data_file}\nUtmappe: {out_dir}"
+    }]
 
     iteration = 0
     while True:
@@ -177,7 +192,7 @@ def run_agent(goal: str, data_file: str, out_dir: str) -> None:
             break
 
         resp = client.messages.create(
-            model="claude-sonnet-4-6",
+            model=ORCHESTRATOR_MODEL,
             max_tokens=4096,
             system=SYSTEM_PROMPT,
             tools=TOOL_SCHEMAS,
@@ -212,7 +227,8 @@ def run_agent(goal: str, data_file: str, out_dir: str) -> None:
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--goal", required=True)
-    p.add_argument("--data", required=True)
+    p.add_argument("--data", required=True,
+                   help="Lookup-tabell (xlsx eller csv) med ItemNumber og ItemText")
     p.add_argument("--out", default="runs/default")
     args = p.parse_args()
     run_agent(args.goal, args.data, args.out)

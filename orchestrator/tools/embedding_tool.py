@@ -2,8 +2,14 @@
 Embedding-verktøy for leder-forsker-agenten.
 
 Henter cosinus-likhets-estimater fra én av fire embedding-modeller for et sett
-av MLQ-spørsmålstekster. Resultatet returneres som en lang-format CSV som
-Quarto-pipelinen kan bruke direkte.
+av MLQ-spørsmålstekster. Resultatet skrives som en lang-format-fil med
+kolonnenavn som matcher Quarto-pipelinen (`Item1`, `Item2`, og modellnavn med
+samme stavemåte som i `data/MLQ_semantic_values.xlsx`).
+
+Krav til input:
+  Items-filen må ha kolonnene `ItemNumber` (f.eks. Item1, Item2, ...) og
+  `ItemText`. Begge xlsx og csv støttes. Hvis du henter MLQ-tekster fra en
+  lisensiert kilde, se `scripts/add_mlq_items.py` for å bygge en gyldig fil.
 """
 from __future__ import annotations
 from pathlib import Path
@@ -13,6 +19,14 @@ from typing import Literal
 
 ModelName = Literal["openai-large", "openai-small", "voyage-3", "apple-nl"]
 
+# Mapping fra interne nøkler til kolonnenavn i Quarto-pipelinen
+QUARTO_COLUMN = {
+    "openai-large": "OpenAIlarge",
+    "openai-small": "OpenAISmall",
+    "voyage-3":     "VoyageAI",
+    "apple-nl":     "Apple_NL",
+}
+
 
 def compute_embeddings(
     items_file: str,
@@ -21,12 +35,13 @@ def compute_embeddings(
 ) -> dict:
     """
     Hent embeddings for alle MLQ-spørsmål i `items_file` og beregn cosinus-
-    likhet for alle 990 unike par. Skriv resultatet til `output_file`.
+    likhet for alle unike par. Skriv resultatet til `output_file`.
+
+    `items_file` kan være enten en .xlsx (f.eks. ditt utfylte
+    `data/MLQ_lookup_table_full.xlsx`) eller en .csv med kolonnene
+    ItemNumber og ItemText.
 
     Returnerer et oppsummeringsobjekt med statistikk om kjøringen.
-
-    Implementasjonsnotat: Skissen kaller her ut til OpenAI/Voyage SDK.
-    Ekte API-kall gjøres bare hvis miljøvariabler for nøkler er satt.
     """
     items_file = Path(items_file)
     output_file = Path(output_file)
@@ -42,23 +57,60 @@ def compute_embeddings(
         raise ValueError(f"Ukjent modell: {model}")
 
     pairs = _all_pairs_cosine(emb)
-    _write_pairs(pairs, output_file, model_label=model)
+    _write_pairs(pairs, output_file, model_label=QUARTO_COLUMN[model])
 
     return {
         "model": model,
         "n_items": len(items),
         "n_pairs": len(pairs),
         "output_file": str(output_file),
+        "output_columns": ["Item1", "Item2", QUARTO_COLUMN[model]],
     }
 
 
 def _load_items(path: Path) -> dict[str, str]:
-    """Les MLQ-spørsmål fra lookup-tabell. Returnerer {item_id: tekst}."""
+    """Les MLQ-spørsmål fra xlsx eller csv. Returnerer {item_id: tekst}."""
+    suffix = path.suffix.lower()
+    if suffix in (".xlsx", ".xls"):
+        return _load_items_xlsx(path)
+    return _load_items_csv(path)
+
+
+def _load_items_csv(path: Path) -> dict[str, str]:
     items = {}
-    with path.open() as f:
+    with path.open(newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
+        if not {"ItemNumber", "ItemText"}.issubset(reader.fieldnames or []):
+            raise ValueError(
+                f"{path} må ha kolonnene ItemNumber og ItemText"
+            )
         for row in reader:
-            items[row["ItemNumber"]] = row["ItemText"]
+            items[row["ItemNumber"].strip()] = row["ItemText"].strip()
+    return items
+
+
+def _load_items_xlsx(path: Path) -> dict[str, str]:
+    try:
+        import openpyxl  # type: ignore
+    except ImportError:
+        raise ImportError("openpyxl trengs for å lese xlsx. pip install openpyxl")
+    wb = openpyxl.load_workbook(path, read_only=True)
+    ws = wb.active
+    header = [c.value for c in next(ws.iter_rows(max_row=1))]
+    if "ItemNumber" not in header or "ItemText" not in header:
+        raise ValueError(
+            f"{path} må ha kolonnene ItemNumber og ItemText "
+            f"(funnet: {header}). Bruk scripts/add_mlq_items.py for å "
+            f"legge til ItemText i lookup-tabellen først."
+        )
+    inum_idx = header.index("ItemNumber")
+    itxt_idx = header.index("ItemText")
+    items = {}
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        item_num = row[inum_idx]
+        item_txt = row[itxt_idx]
+        if item_num and item_txt:
+            items[str(item_num).strip()] = str(item_txt).strip()
     return items
 
 
@@ -89,18 +141,20 @@ def _apple_nl_embeddings(items: dict[str, str]) -> dict[str, list[float]]:
     """Apple Natural Language framework er Mac-spesifikt og forutsetter
     et lokalt CLI-verktøy. Implementeres av brukeren som ønsker dette."""
     raise NotImplementedError(
-        "Apple NL krever lokalt Xcode-verktøy. Se data/apple_nl_README.md."
+        "Apple NL krever lokalt Xcode-verktøy. Se data/README.md."
     )
 
 
 def _all_pairs_cosine(emb: dict[str, list[float]]) -> list[tuple[str, str, float]]:
+    """Beregn cosinus-likhet for alle unike par, sortert numerisk."""
     import numpy as np
-    items = list(emb.items())
+    # Sorter på ItemNumber-rekkefølge (Item1, Item2, ..., Item45)
+    items = sorted(emb.items(), key=lambda kv: int(kv[0].replace("Item", "")))
     pairs = []
     for i, (k_i, v_i) in enumerate(items):
         v_i = np.array(v_i)
         n_i = np.linalg.norm(v_i)
-        for k_j, v_j in items[i + 1 :]:
+        for k_j, v_j in items[i + 1:]:
             v_j = np.array(v_j)
             cos = float(np.dot(v_i, v_j) / (n_i * np.linalg.norm(v_j)))
             pairs.append((k_i, k_j, cos))
@@ -108,9 +162,10 @@ def _all_pairs_cosine(emb: dict[str, list[float]]) -> list[tuple[str, str, float
 
 
 def _write_pairs(pairs, output_file: Path, model_label: str) -> None:
+    """Skriv lang-format-CSV med kolonnenavn som matcher Quarto-pipelinen."""
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with output_file.open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["item_i", "item_j", model_label])
+        w.writerow(["Item1", "Item2", model_label])
         for i, j, c in pairs:
             w.writerow([i, j, f"{c:.6f}"])

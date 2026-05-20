@@ -10,6 +10,11 @@ from __future__ import annotations
 import os
 
 
+# Modell-identifikator som matcher det som er oppgitt i artikkelens
+# appendiks A. Endre dette hvis du bruker en annen Gemini-versjon.
+GEMINI_MODEL = "gemini-3-pro"
+
+
 def critique(text: str, focus: str = "metodologisk transparens") -> dict:
     """
     Spør en kritisk LLM-rolle om å peke på svakheter i et utkast.
@@ -24,7 +29,7 @@ def critique(text: str, focus: str = "metodologisk transparens") -> dict:
         return {"status": "skipped", "reason": "GEMINI_API_KEY mangler"}
 
     genai.configure(api_key=os.environ["GEMINI_API_KEY"])
-    model = genai.GenerativeModel("gemini-1.5-pro")
+    model = genai.GenerativeModel(GEMINI_MODEL)
     prompt = (
         "Du er kritisk fagfelle for et hybrid forskerteam. Les utkastet under "
         "og pek på de tre viktigste svakhetene i det, sett fra perspektivet "
@@ -32,4 +37,4 @@ def critique(text: str, focus: str = "metodologisk transparens") -> dict:
         f"---\n{text}\n---"
     )
     resp = model.generate_content(prompt)
-    return {"status": "ok", "critique": resp.text, "model": "gemini-1.5-pro"}
+    return {"status": "ok", "critique": resp.text, "model": GEMINI_MODEL}

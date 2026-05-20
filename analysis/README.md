@@ -1,23 +1,48 @@
 # Quarto-analyse-pipeline
 
 Disse Quarto-filene utfører den deterministiske analysen som artikkelens
-figurer hviler på. De kan kjøres direkte (uten orkestrator-agenten) for full
-replikasjon på Nivå 1.
+figurer hviler på. Filene er på engelsk og bygger på den opprinnelige
+analysen som ble utviklet under arbeidet med artikkelen.
 
-Anbefalt kjørerekkefølge:
+## Kjørerekkefølge
 
-1. `01_alignment.qmd` — innlesning og kontroll av at responser, lookup og
-   embeddings er på linje
-2. `02_aggregate_models.qmd` — M1/M2/M3-progresjonen på par-nivå (Figur 1)
-3. `03_individual_congruence.qmd` — individuell semantisk kongruens (Figur 2)
-4. `04_aggregation_curve.qmd` — bootstrap av aggregeringskurven (Figur 3)
-5. `05_scale_outcome.qmd` — skala-utfall, semantisk vs. observert
+Åpne `analysis/`-mappen som arbeidsmappe i RStudio og kjør filene i denne
+rekkefølgen:
 
-Krav:
+1. `01_individual_congruence.qmd` — beregner individnivå-kongruens for hver
+   av de 1823 respondentene (Op B og Op A). Lagrer
+   `MLQ_congruence_STSR.csv` som brukes av filer nedstrøms.
+   *Produserer Figur 2 i artikkelen.*
+
+2. `02_aggregate_models.qmd` — kjører M1/M2/M3-progresjonen både på det
+   37-spørsmåls positive manifoldet (uten fortegnskorreksjon) og på alle 45
+   spørsmål med teoretisk fortegnskorreksjon. Det er den siste analysen som
+   produserer tallene 0,30 / 0,73 / ~0,73 / 0,92 referert i artikkelens
+   resultatdel.
+
+3. `03_aggregation_curve.qmd` — bootstrap av aggregeringskurven, både samlet
+   og per kildegruppe.
+   *Produserer Figur 3 i artikkelen.*
+
+4. `04_scale_outcome.qmd` — semantisk prediksjon av skala-utfall-
+   sammenhenger.
+   *Produserer Figur 1 i artikkelen.*
+
+## Avhengigheter
+
 - R 4.3+
 - Quarto 1.4+
-- R-pakker: tidyverse, readxl, corrr, knitr, kableExtra, ggrepel, patchwork
+- R-pakker: tidyverse, readxl, corrr, knitr, kableExtra, ggrepel, patchwork, broom
 
-Disse filene er flyttet hit fra `MLQ respondent analysis MAGMA/`. Innholdet er
-det samme; bare narrative tekster, plot-etiketter og overskrifter er oversatt
-til norsk slik at output-rapportene er på samme språk som artikkelen.
+Installer mangler med `install.packages(c("tidyverse", "readxl", ...))`.
+
+## Datafiler
+
+Filene leser fra `../data/`. Hvis datafilene mangler, se `../data/README.md`
+og `../docs/mlq_licensing.md`.
+
+## Språk
+
+Filene er på engelsk. Artikkelens figurer på norsk lages ved å lokalt endre
+plot-etikettene før rendering. Vi har valgt engelsk her av hensyn til
+internasjonale brukere som kloner repoet for replikasjon.

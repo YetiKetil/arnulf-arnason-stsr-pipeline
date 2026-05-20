@@ -1,0 +1,474 @@
+---
+title: "MLQ Aggregate-Level Semantic Prediction"
+subtitle: "M1/M2/M3 nested models on full 45 items and on the 37-item positive manifold"
+author: "Analysis"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    self-contained: true
+execute:
+  warning: false
+  message: false
+---
+
+## Overview
+
+This document establishes the **aggregate-level baseline** for the 37-item
+positive manifold (LF and MBE-Passive excluded, no sign correction). It answers
+the question: how well do unsigned semantic cosines predict the observed
+pairwise Pearson correlations between items when the structurally problematic
+scales are removed?
+
+Two nested models are fitted:
+
+- **M1** — pure semantic prediction: `lm(r ~ cosine)`
+- **M2** — adding construct pair membership as a factor:
+  `lm(r ~ cosine + construct_pair)`
+
+The M1 R² is the honest aggregate benchmark for the no_neg version — the
+ceiling that individual-level congruence scores are a noisy reflection of.
+The M1 → M2 increment quantifies how much variance in item correlations is
+explained by construct context beyond what item-text similarity captures alone.
+
+This replaces the signed aggregate analysis from the companion PDF for all
+downstream comparisons in this project.
+
+---
+
+## Step 1: Load packages and data
+
+```{r packages}
+library(tidyverse)
+library(readxl)
+library(knitr)
+library(kableExtra)
+library(broom)
+```
+
+```{r load-data}
+raw    <- read_excel("../data/MLQ_raw_scores_all_by_source.xlsx")
+lookup <- read_excel("../data/MLQ_lookup_table.xlsx")
+sem    <- read_excel("../data/MLQ_semantic_values.xlsx")
+```
+
+---
+
+## Step 2: Data preparation
+
+### 2.1 Align and restrict to 37 retained items
+
+```{r align-and-exclude}
+id_to_num <- deframe(select(lookup, ItemScaleID, ItemNumber))
+
+raw_aligned <- raw |>
+  rename(any_of(setNames(names(id_to_num), id_to_num))) |>
+  select(Respondent, Source, all_of(paste0("Item", 1:45))) |>
+  mutate(Source = str_trim(Source)) |>
+  filter(str_length(Source) < 20)
+
+negative_scales <- c("Laissez_Faire", "Mgmnt_By_Exception_Passive")
+construct_map   <- deframe(select(lookup, ItemNumber, Construct))
+
+excluded_items <- lookup |>
+  filter(Construct %in% negative_scales) |>
+  pull(ItemNumber)
+
+retained_items <- paste0("Item", 1:45)[
+  !paste0("Item", 1:45) %in% excluded_items
+]
+
+raw_pos <- raw_aligned |>
+  select(Respondent, Source, all_of(retained_items))
+
+cat("Retained items:", length(retained_items), "\n")
+cat("Respondents:   ", nrow(raw_pos), "\n")
+```
+
+### 2.2 Restrict cosines to retained pairs
+
+```{r restrict-cosines}
+if ("Apple_NL " %in% names(sem)) sem <- sem |> rename(Apple_NL = `Apple_NL `)
+
+sem_pos <- sem |>
+  filter(!Item1 %in% excluded_items,
+         !Item2 %in% excluded_items) |>
+  mutate(
+    Construct1 = construct_map[Item1],
+    Construct2 = construct_map[Item2],
+    # Construct pair label (alphabetical order for consistency)
+    construct_pair = if_else(
+      Construct1 < Construct2,
+      paste(Construct1, Construct2, sep = " x "),
+      paste(Construct2, Construct1, sep = " x ")
+    ),
+    same_construct = Construct1 == Construct2
+  )
+
+cat("Retained pairs:", nrow(sem_pos), "\n")
+cat("Within-construct pairs: ", sum(sem_pos$same_construct), "\n")
+cat("Across-construct pairs: ", sum(!sem_pos$same_construct), "\n")
+cat("Unique construct pairs: ", n_distinct(sem_pos$construct_pair), "\n")
+```
+
+---
+
+## Step 3: Compute observed inter-item correlations
+
+Pearson correlations are computed pairwise-complete across all 1823
+respondents, then merged with the cosine edge list.
+
+```{r observed-correlations}
+item_matrix <- raw_pos |>
+  select(all_of(retained_items)) |>
+  as.matrix()
+
+cor_matrix <- cor(item_matrix, use = "pairwise.complete.obs")
+
+# Reshape to long format — upper triangle only
+# Temporary row label "row_id" avoids collision with column name "Item1"
+cor_long <- cor_matrix |>
+  as.data.frame() |>
+  rownames_to_column("row_id") |>
+  pivot_longer(-row_id, names_to = "Item2", values_to = "r") |>
+  rename(Item1 = row_id) |>
+  mutate(
+    num1 = as.integer(str_remove(Item1, "Item")),
+    num2 = as.integer(str_remove(Item2, "Item"))
+  ) |>
+  filter(num2 - num1 > 0) |>
+  select(-num1, -num2)
+
+cat("Correlation pairs:", nrow(cor_long), "\n")
+cat("Range of observed r:", round(min(cor_long$r), 3),
+    "to", round(max(cor_long$r), 3), "\n")
+```
+
+### 3.1 Merge with cosines
+
+```{r merge}
+analysis_df <- sem_pos |>
+  left_join(cor_long, by = c("Item1", "Item2"))
+
+cat("Merged rows:", nrow(analysis_df), "\n")
+cat("Any missing r after join:", any(is.na(analysis_df$r)), "\n")
+cat("Any missing cosines:     ", any(is.na(analysis_df$OpenAIlarge)), "\n")
+```
+
+---
+
+## Step 4: Distribution of observed correlations
+
+```{r plot-cor-dist, fig.width=7, fig.height=4}
+ggplot(analysis_df, aes(x = r, fill = same_construct)) +
+  geom_histogram(bins = 50, colour = "white", linewidth = 0.2,
+                 position = "identity", alpha = 0.8) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey30") +
+  scale_fill_manual(
+    values = c("TRUE" = "#2166ac", "FALSE" = "#b2d8f7"),
+    labels = c("TRUE" = "Within construct", "FALSE" = "Across constructs")
+  ) +
+  labs(
+    title   = "Distribution of observed item-pair correlations — 37-item manifold",
+    x       = "Pearson r",
+    y       = "Count",
+    fill    = NULL,
+    caption = "666 pairs, N = 1823 respondents. LF and MBE-Passive excluded."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+```{r cor-by-type}
+analysis_df |>
+  group_by(pair_type = if_else(same_construct,
+                               "Within construct",
+                               "Across constructs")) |>
+  summarise(
+    n    = n(),
+    mean_r = round(mean(r), 3),
+    sd_r   = round(sd(r),   3),
+    min_r  = round(min(r),  3),
+    max_r  = round(max(r),  3)
+  ) |>
+  kable(caption = "Observed correlations by pair type") |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+---
+
+## Step 5: Nested model comparison — M1 and M2
+
+### 5.1 Fit models for OpenAI Large, OpenAI Small, and Voyage AI
+
+```{r fit-models}
+models <- list(
+  OpenAIlarge = "OpenAIlarge",
+  OpenAISmall = "OpenAISmall",
+  VoyageAI    = "VoyageAI"
+)
+
+fit_nested <- function(cosine_col) {
+  m1 <- lm(as.formula(paste("r ~", cosine_col)),
+           data = analysis_df)
+  m2 <- lm(as.formula(paste("r ~", cosine_col, "+ construct_pair")),
+           data = analysis_df)
+  tibble(
+    model         = cosine_col,
+    spec          = c("M1: cosine only", "M2: + construct pair"),
+    R2            = c(summary(m1)$r.squared,
+                      summary(m2)$r.squared),
+    adj_R2        = c(summary(m1)$adj.r.squared,
+                      summary(m2)$adj.r.squared),
+    delta_R2      = c(NA_real_,
+                      summary(m2)$r.squared - summary(m1)$r.squared),
+    p_vs_prev     = c(NA_real_,
+                      anova(m1, m2)$`Pr(>F)`[2])
+  )
+}
+
+results <- map_dfr(models, fit_nested)
+
+results |>
+  mutate(
+    across(c(R2, adj_R2, delta_R2), ~round(.x, 3)),
+    p_vs_prev = format.pval(p_vs_prev, digits = 3, eps = .001)
+  ) |>
+  kable(caption = paste0(
+    "Nested model comparison: M1 → M2 (no sign correction, ",
+    nrow(analysis_df), " pairs)"
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+### 5.2 Scatterplot: cosine vs observed r (OpenAI Large)
+
+```{r scatterplot, fig.width=7, fig.height=5}
+ggplot(analysis_df,
+       aes(x = OpenAIlarge, y = r, colour = same_construct)) +
+  geom_point(alpha = 0.3, size = 0.9) +
+  geom_smooth(aes(group = 1), method = "lm",
+              colour = "black", linewidth = 0.8, se = TRUE) +
+  geom_smooth(aes(group = 1), method = "loess",
+              colour = "firebrick", linetype = "dashed",
+              linewidth = 0.7, se = FALSE) +
+  scale_colour_manual(
+    values = c("TRUE" = "#2166ac", "FALSE" = "grey60"),
+    labels = c("TRUE" = "Within construct", "FALSE" = "Across constructs")
+  ) +
+  labs(
+    title   = "Semantic cosine vs observed correlation — unsigned, no negatives",
+    subtitle = "OpenAI Large | Black = OLS fit, red dashed = loess",
+    x       = "Cosine similarity (OpenAI Large, unsigned)",
+    y       = "Observed Pearson r",
+    colour  = NULL,
+    caption = paste0("666 pairs, N = 1823 respondents.")
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+### 5.3 Within- vs across-construct fit separately
+
+```{r fit-by-type}
+fit_by_type <- function(cosine_col) {
+  map_dfr(c(TRUE, FALSE), function(within) {
+    df_sub <- analysis_df |> filter(same_construct == within)
+    m      <- lm(as.formula(paste("r ~", cosine_col)), data = df_sub)
+    tibble(
+      model     = cosine_col,
+      pair_type = if_else(within, "Within construct", "Across constructs"),
+      n         = nrow(df_sub),
+      Pearson_r = round(cor(df_sub[[cosine_col]], df_sub$r), 3),
+      R2        = round(summary(m)$r.squared, 3)
+    )
+  })
+}
+
+map_dfr(models, fit_by_type) |>
+  arrange(model, desc(pair_type)) |>
+  kable(caption = "Predictive fit by pair type (M1 only)") |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+---
+
+## Step 6: Comparison with signed aggregate analysis
+
+```{r comparison-table}
+tribble(
+  ~Version,                   ~Items, ~Pairs, ~`M1 R²`, ~`M2 R²`,
+  "No negatives, 37 items (this doc, Step 5)", 37L, 666L,    round(results$R2[results$model=="OpenAIlarge" & results$spec=="M1: cosine only"], 3),  round(results$R2[results$model=="OpenAIlarge" & results$spec=="M2: + construct pair"], 3),
+  "Signed, 45 items (Step 7 below)",            45L, 990L,    round(m123_results$R2[m123_results$spec=="M1: cosine only"], 3),  round(m123_results$R2[m123_results$spec=="M3: + construct_pair (full identity)"], 3)
+) |>
+  kable(caption = paste0(
+    "Summary comparison across aggregate analysis versions.",
+    " Fill in unsigned M1/M2 from Step 1 unsigned output."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+The no-negatives M1 R² is the honest benchmark: how much variance in
+observed item correlations is predicted by item-text similarity alone,
+without any theoretical sign assignments. The gap between this figure and
+the signed M1 R² = 0.731 directly quantifies the sign-correction inflation
+at the aggregate level, mirroring what we found at the person level.
+
+---
+
+## Step 7: Signed analysis — full 45 items with theoretical polarity correction
+
+This step extends the analysis to all 45 MLQ items by applying a theoretically
+motivated sign correction: cosines between items in Laissez-Faire / MBE-Passive
+and items in any positively-keyed construct are multiplied by −1. This encodes
+the prior theoretical claim that LF and MBE-Passive are structurally opposite
+to transformational leadership.
+
+We then fit three nested models on the full 990 item pairs:
+
+- **M1** — pure semantic prediction: `lm(r ~ cosine_signed)`
+- **M2** — adding a binary `same_construct` factor: `lm(r ~ cosine_signed + same_construct)`
+- **M3** — adding the full construct-pair identity:    `lm(r ~ cosine_signed + construct_pair)`
+
+These are the values reported in the article's results section.
+
+### 7.1 Build signed cosines on all 45 items
+
+```{r signed-build}
+# Use the full lookup and sem (not the no-negatives restriction)
+sem_full <- sem |>
+  mutate(
+    Construct1 = construct_map[Item1],
+    Construct2 = construct_map[Item2],
+    construct_pair = if_else(
+      Construct1 < Construct2,
+      paste(Construct1, Construct2, sep = " x "),
+      paste(Construct2, Construct1, sep = " x ")
+    ),
+    same_construct = Construct1 == Construct2,
+    # Sign-correction rule: if exactly one item is from a negative scale,
+    # the cosine across these scales should be reversed.
+    neg1 = Construct1 %in% negative_scales,
+    neg2 = Construct2 %in% negative_scales,
+    flip = xor(neg1, neg2),
+    OpenAIlarge_signed = if_else(flip, -OpenAIlarge, OpenAIlarge),
+    OpenAISmall_signed = if_else(flip, -OpenAISmall, OpenAISmall),
+    VoyageAI_signed    = if_else(flip, -VoyageAI,    VoyageAI)
+  )
+
+cat("Total pairs:", nrow(sem_full), "\n")
+cat("Pairs sign-flipped:", sum(sem_full$flip), "\n")
+```
+
+### 7.2 Compute observed correlations on all 45 items
+
+```{r signed-cors}
+item_matrix_full <- raw_aligned |>
+  select(all_of(paste0("Item", 1:45))) |>
+  as.matrix()
+
+cor_matrix_full <- cor(item_matrix_full, use = "pairwise.complete.obs")
+
+cor_long_full <- cor_matrix_full |>
+  as.data.frame() |>
+  rownames_to_column("row_id") |>
+  pivot_longer(-row_id, names_to = "Item2", values_to = "r") |>
+  rename(Item1 = row_id) |>
+  mutate(num1 = as.integer(str_remove(Item1, "Item")),
+         num2 = as.integer(str_remove(Item2, "Item"))) |>
+  filter(num2 - num1 > 0) |>
+  select(-num1, -num2)
+
+analysis_full <- sem_full |>
+  left_join(cor_long_full, by = c("Item1", "Item2"))
+
+cat("Full analysis rows:", nrow(analysis_full), "\n")
+```
+
+### 7.3 M1/M2/M3 nested models
+
+```{r m1m2m3}
+fit_m123 <- function(cosine_col) {
+  m1 <- lm(as.formula(paste("r ~", cosine_col)), data = analysis_full)
+  m2 <- lm(as.formula(paste("r ~", cosine_col, "+ same_construct")),
+           data = analysis_full)
+  m3 <- lm(as.formula(paste("r ~", cosine_col, "+ construct_pair")),
+           data = analysis_full)
+
+  tibble(
+    model     = cosine_col,
+    spec      = c("M1: cosine only",
+                  "M2: + same_construct (binary)",
+                  "M3: + construct_pair (full identity)"),
+    R2        = c(summary(m1)$r.squared,
+                  summary(m2)$r.squared,
+                  summary(m3)$r.squared),
+    adj_R2    = c(summary(m1)$adj.r.squared,
+                  summary(m2)$adj.r.squared,
+                  summary(m3)$adj.r.squared),
+    delta_R2  = c(NA_real_,
+                  summary(m2)$r.squared - summary(m1)$r.squared,
+                  summary(m3)$r.squared - summary(m2)$r.squared)
+  )
+}
+
+m123_results <- fit_m123("OpenAIlarge_signed")
+
+m123_results |>
+  mutate(across(c(R2, adj_R2, delta_R2), ~round(.x, 3))) |>
+  kable(caption = paste0(
+    "M1/M2/M3 nested models on full 45 items with theoretical sign correction. ",
+    "These are the figures referenced in the article."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+### 7.4 Uncorrected baseline for the same 990 pairs
+
+```{r unsigned-baseline}
+m1_unsigned <- lm(r ~ OpenAIlarge, data = analysis_full)
+cat(sprintf("M1 R² without sign correction (45 items, 990 pairs): %.3f\n",
+            summary(m1_unsigned)$r.squared))
+```
+
+This figure (≈0.30) is the article's "uten denne korreksjonen predikerer
+OpenAI Large bare 30 %" — it quantifies how much the M1 fit hides when scale
+polarity is ignored.
+
+### 7.5 A caveat on inference
+
+The 990 item-pair correlations are not independent observations — each of
+the 45 items appears in 44 pairs. R² values are reported here as descriptive
+fit statistics. Standard `lm()` p-values would overstate precision; a
+permutation strategy over items, scales, or respondents would be more
+appropriate for inferential claims. Future work should incorporate
+dependence-aware inference. The descriptive R² progression
+(M1 → M2 → M3 ≈ 0.73 → 0.73 → 0.92) is robust as a description of how much
+explanatory power each layer adds.
+
+---
+
+## Step 8: Save aggregate edge list for downstream use
+
+```{r save}
+write_csv(analysis_df, "MLQ_aggregate_no_negatives.csv")
+cat("Saved: MLQ_aggregate_no_negatives.csv\n")
+cat("Columns:", paste(names(analysis_df), collapse = ", "), "\n")
+```
+
+---
+
+## Summary
+
+The key output from this step is:
+
+- The **no_neg M1 R²** (pure semantic prediction, no assumptions)
+- The **M1 → M2 increment** (construct context beyond semantics)
+- The **aggregate Pearson r** between cosine and observed r (OpenAI Large),
+  which is the ceiling figure for the aggregation amplification story
+
+These feed directly into Step 3 (attitude strength moderator) and Step 4
+(source group comparison), where individual congruence scores are compared
+against this aggregate benchmark.

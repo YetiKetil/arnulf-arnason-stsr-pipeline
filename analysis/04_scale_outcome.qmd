@@ -1,0 +1,442 @@
+---
+title: "MLQ Person-Level Semantic Congruence"
+subtitle: "Step 5: Semantic prediction of scale-outcome relationships"
+author: "Analysis"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    self-contained: true
+execute:
+  warning: false
+  message: false
+---
+
+## Overview
+
+This document demonstrates that the rank order of relationships between MLQ
+leadership scales and outcome measures — a finding that took decades of
+empirical research and hundreds of studies to establish — can be largely
+reproduced **from item texts plus a theoretically specified polarity rule**
+for the negatively-keyed scales (Laissez-Faire and MBE-Passive), without any
+knowledge of human responses. The unsigned variant — text alone, without
+polarity correction — already predicts the rank ordering well (Spearman
+ρ ≈ 0.75), while signed cosines align more tightly with the Pearson scale
+rather than the rank order.
+
+The procedure is simple: for each of the 9 predictor scales, compute the mean
+cosine similarity between its items and the 9 outcome items (Effectiveness,
+Satisfaction, Effort). This produces a semantic proximity score per scale that
+can be ranked and compared to the empirically observed scale-outcome
+correlations from the 1823-respondent dataset.
+
+Two versions of the semantic ranking are produced:
+
+- **Unsigned cosines** — raw cosines as produced by the embedding model,
+  no theoretical assumptions about scale polarity
+- **Signed cosines** — LF and MBE-Passive cross-scale cosines multiplied
+  by -1, encoding the theoretical claim that these scales are structurally
+  opposite to the outcome cluster
+
+The empirical ranking uses scale mean scores correlated with outcome mean
+scores, following the approach of Bass and Avolio's original reporting and
+subsequent meta-analytic work.
+
+---
+
+## Step 1: Load packages and data
+
+```{r packages}
+library(tidyverse)
+library(readxl)
+library(knitr)
+library(kableExtra)
+```
+
+```{r load-data}
+raw    <- read_excel("../data/MLQ_raw_scores_all_by_source.xlsx")
+lookup <- read_excel("../data/MLQ_lookup_table.xlsx")
+sem    <- read_excel("../data/MLQ_semantic_values.xlsx")
+```
+
+---
+
+## Step 2: Data preparation
+
+```{r data-prep}
+id_to_num     <- deframe(select(lookup, ItemScaleID, ItemNumber))
+construct_map <- deframe(select(lookup, ItemNumber, Construct))
+
+raw_aligned <- raw |>
+  rename(any_of(setNames(names(id_to_num), id_to_num))) |>
+  select(Respondent, Source, all_of(paste0("Item", 1:45))) |>
+  mutate(Source = str_trim(Source)) |>
+  filter(str_length(Source) < 20)
+
+if ("Apple_NL " %in% names(sem)) sem <- sem |> rename(Apple_NL = `Apple_NL `)
+```
+
+---
+
+## Step 3: Define scale and outcome item sets
+
+```{r define-scales}
+# Outcome items: Effectiveness (37-40), Satisfaction (41-42), Effort (43-45)
+outcome_items <- paste0("Item", 37:45)
+outcome_constructs <- c("Effectiveness", "Satisfaction", "Effort")
+
+# Predictor scales: all 9 non-outcome constructs
+predictor_constructs <- lookup |>
+  filter(!Construct %in% outcome_constructs) |>
+  pull(Construct) |>
+  unique()
+
+# Friendly display labels
+scale_labels <- c(
+  "Idealized_Influence_Attributions" = "II Attributions",
+  "Idealized_Influence_Behavior"     = "II Behavior",
+  "Inspiring_Motivation"             = "Inspirational Motivation",
+  "Intellectual_Stimulation"         = "Intellectual Stimulation",
+  "Individualized_Consideration"     = "Individualized Consideration",
+  "Conditional_Reward"               = "Conditional Reward",
+  "Mgmnt_By_Exception_Active"        = "MBE Active",
+  "Mgmnt_By_Exception_Passive"       = "MBE Passive",
+  "Laissez_Faire"                    = "Laissez-Faire"
+)
+
+# Theoretical grouping for display
+scale_type <- c(
+  "Idealized_Influence_Attributions" = "Transformational",
+  "Idealized_Influence_Behavior"     = "Transformational",
+  "Inspiring_Motivation"             = "Transformational",
+  "Intellectual_Stimulation"         = "Transformational",
+  "Individualized_Consideration"     = "Transformational",
+  "Conditional_Reward"               = "Transactional",
+  "Mgmnt_By_Exception_Active"        = "Transactional",
+  "Mgmnt_By_Exception_Passive"       = "Passive/Avoidant",
+  "Laissez_Faire"                    = "Passive/Avoidant"
+)
+
+negative_scales <- c("Laissez_Faire", "Mgmnt_By_Exception_Passive")
+
+cat("Predictor constructs:\n")
+print(predictor_constructs)
+cat("\nOutcome items:", paste(outcome_items, collapse = ", "), "\n")
+```
+
+---
+
+## Step 4: Compute mean cosines — predictor scales vs outcome cluster
+
+For each predictor scale, extract all item pairs where one item belongs to
+that scale and the other belongs to the outcome cluster. Compute the mean
+cosine across those pairs — unsigned and signed.
+
+```{r compute-cosines}
+# Attach construct labels to the semantic edge list
+sem_labelled <- sem |>
+  mutate(
+    Construct1 = construct_map[Item1],
+    Construct2 = construct_map[Item2]
+  )
+
+# For each predictor scale, get all pairs with outcome items
+# A pair qualifies if: one item is from predictor scale,
+# the other is from any outcome construct
+# The edge list is upper triangle only so we need to check both directions
+
+cosine_summary <- map_dfr(predictor_constructs, function(pred) {
+
+  # Pairs where Item1 is predictor, Item2 is outcome
+  pairs_1 <- sem_labelled |>
+    filter(Construct1 == pred,
+           Construct2 %in% outcome_constructs)
+
+  # Pairs where Item2 is predictor, Item1 is outcome
+  pairs_2 <- sem_labelled |>
+    filter(Construct2 == pred,
+           Construct1 %in% outcome_constructs)
+
+  # Combine and standardise direction
+  all_pairs <- bind_rows(
+    pairs_1 |> mutate(pred_item = Item1, out_item = Item2),
+    pairs_2 |> mutate(pred_item = Item2, out_item = Item1)
+  )
+
+  # Sign correction flag: predictor is a negative scale
+  is_negative <- pred %in% negative_scales
+
+  tibble(
+    construct        = pred,
+    n_pairs          = nrow(all_pairs),
+    mean_cos_unsigned = mean(all_pairs$OpenAIlarge),
+    mean_cos_signed   = if_else(is_negative,
+                                -mean(all_pairs$OpenAIlarge),
+                                mean(all_pairs$OpenAIlarge))
+  )
+})
+
+cat("Cosine pairs per scale:\n")
+print(cosine_summary |> select(construct, n_pairs))
+```
+
+---
+
+## Step 5: Compute empirical scale-outcome correlations
+
+Scale mean scores for each predictor and the outcome composite, then
+compute Pearson correlations.
+
+```{r empirical-correlations}
+item_data <- raw_aligned |>
+  select(Respondent, all_of(paste0("Item", 1:45)))
+
+# Compute scale means
+scale_means <- map_dfc(predictor_constructs, function(pred) {
+  items <- lookup |>
+    filter(Construct == pred) |>
+    pull(ItemNumber)
+  item_data |>
+    select(all_of(items)) |>
+    rowMeans(na.rm = TRUE) |>
+    tibble::enframe(name = NULL, value = pred)
+})
+
+# Outcome composite mean (all 9 outcome items)
+outcome_mean <- item_data |>
+  select(all_of(outcome_items)) |>
+  rowMeans(na.rm = TRUE)
+
+# Pearson r between each scale mean and outcome composite
+empirical_r <- map_dfr(predictor_constructs, function(pred) {
+  r <- cor(scale_means[[pred]], outcome_mean, use = "complete.obs")
+  tibble(construct = pred, empirical_r = round(r, 4))
+})
+
+cat("Empirical scale-outcome correlations computed.\n")
+print(empirical_r |> arrange(desc(empirical_r)))
+```
+
+---
+
+## Step 6: Combine and rank
+
+```{r combine-and-rank}
+results <- cosine_summary |>
+  left_join(empirical_r, by = "construct") |>
+  mutate(
+    label      = scale_labels[construct],
+    type       = scale_type[construct],
+    rank_empirical  = rank(-empirical_r),
+    rank_unsigned   = rank(-mean_cos_unsigned),
+    rank_signed     = rank(-mean_cos_signed),
+    across(c(mean_cos_unsigned, mean_cos_signed, empirical_r),
+           ~round(.x, 4))
+  ) |>
+  arrange(desc(empirical_r))
+
+results |>
+  select(
+    Scale           = label,
+    Type            = type,
+    `Empirical r`   = empirical_r,
+    `Rank (emp)`    = rank_empirical,
+    `Cosine (unsigned)` = mean_cos_unsigned,
+    `Rank (unsigned)`   = rank_unsigned,
+    `Cosine (signed)`   = mean_cos_signed,
+    `Rank (signed)`     = rank_signed
+  ) |>
+  kable(caption = paste0(
+    "MLQ scale-outcome relationships: empirical correlations vs ",
+    "semantic cosines (unsigned and signed). ",
+    "Sorted by empirical r descending."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE) |>
+  row_spec(which(results$type == "Transformational"),
+           background = "#eef6ff") |>
+  row_spec(which(results$type == "Passive/Avoidant"),
+           background = "#fff0f0")
+```
+
+---
+
+## Step 7: Rank correlations — how well do cosines predict empirical ranking?
+
+```{r rank-correlations}
+rc_unsigned <- cor(results$empirical_r, results$mean_cos_unsigned,
+                   method = "spearman")
+rc_signed   <- cor(results$empirical_r, results$mean_cos_signed,
+                   method = "spearman")
+rc_pearson_u <- cor(results$empirical_r, results$mean_cos_unsigned)
+rc_pearson_s <- cor(results$empirical_r, results$mean_cos_signed)
+
+tibble(
+  Version     = c("Unsigned cosines", "Signed cosines"),
+  `Spearman rho` = round(c(rc_unsigned, rc_signed), 4),
+  `Pearson r`    = round(c(rc_pearson_u, rc_pearson_s), 4)
+) |>
+  kable(caption = paste0(
+    "Agreement between semantic cosine ranking and empirical correlation ",
+    "ranking across 9 MLQ predictor scales."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+---
+
+## Step 8: Visualisations
+
+### 8.1 Dot plot — empirical vs semantic ranking side by side
+
+```{r dotplot, fig.width=9, fig.height=6}
+results |>
+  select(label, type, empirical_r,
+         unsigned = mean_cos_unsigned,
+         signed   = mean_cos_signed) |>
+  pivot_longer(c(empirical_r, unsigned, signed),
+               names_to  = "source",
+               values_to = "value") |>
+  mutate(
+    source = recode(source,
+      empirical_r = "Empirical r",
+      unsigned    = "Cosine (unsigned)",
+      signed      = "Cosine (signed)"
+    ),
+    source = factor(source, levels = c(
+      "Empirical r",
+      "Cosine (unsigned)",
+      "Cosine (signed)"
+    )),
+    label = fct_reorder(label, value,
+                        .fun = function(x) x[1], .desc = TRUE)
+  ) |>
+  ggplot(aes(x = value, y = label, colour = type, shape = source)) +
+  geom_point(size = 3.5, alpha = 0.9) +
+  geom_vline(xintercept = 0, linetype = "dotted", colour = "grey40") +
+  scale_colour_manual(values = c(
+    "Transformational" = "#2166ac",
+    "Transactional"    = "#4dac26",
+    "Passive/Avoidant" = "#d6604d"
+  )) +
+  scale_shape_manual(values = c(
+    "Empirical r"       = 16,
+    "Cosine (unsigned)" = 15,
+    "Cosine (signed)"   = 17
+  )) +
+  labs(
+    title    = "Scale-outcome relationships: empirical vs semantic",
+    subtitle = "Sorted by empirical r. Colour = scale type, shape = source.",
+    x        = "Value (empirical r or mean cosine)",
+    y        = NULL,
+    colour   = "Scale type",
+    shape    = "Source",
+    caption  = "OpenAI Large cosines. N = 1823 respondents for empirical r."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "right")
+```
+
+### 8.2 Scatter — empirical r vs unsigned cosine
+
+```{r scatter-unsigned, fig.width=6, fig.height=5}
+ggplot(results, aes(x = mean_cos_unsigned, y = empirical_r,
+                    colour = type, label = label)) +
+  geom_point(size = 3) +
+  geom_smooth(aes(group = 1), method = "lm",
+              colour = "grey40", linewidth = 0.8,
+              se = TRUE) +
+  ggrepel::geom_text_repel(size = 3, max.overlaps = 15) +
+  scale_colour_manual(values = c(
+    "Transformational" = "#2166ac",
+    "Transactional"    = "#4dac26",
+    "Passive/Avoidant" = "#d6604d"
+  )) +
+  labs(
+    title    = "Empirical r vs unsigned cosine (9 predictor scales)",
+    subtitle = paste0("Spearman rho = ", round(rc_unsigned, 3),
+                      "  |  Pearson r = ", round(rc_pearson_u, 3)),
+    x        = "Mean cosine similarity with outcome items (unsigned)",
+    y        = "Empirical Pearson r with outcome composite",
+    colour   = "Scale type",
+    caption  = "Each point = one MLQ predictor scale."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "right")
+```
+
+### 8.3 Scatter — empirical r vs signed cosine
+
+```{r scatter-signed, fig.width=6, fig.height=5}
+ggplot(results, aes(x = mean_cos_signed, y = empirical_r,
+                    colour = type, label = label)) +
+  geom_point(size = 3) +
+  geom_smooth(aes(group = 1), method = "lm",
+              colour = "grey40", linewidth = 0.8,
+              se = TRUE) +
+  ggrepel::geom_text_repel(size = 3, max.overlaps = 15) +
+  scale_colour_manual(values = c(
+    "Transformational" = "#2166ac",
+    "Transactional"    = "#4dac26",
+    "Passive/Avoidant" = "#d6604d"
+  )) +
+  labs(
+    title    = "Empirical r vs signed cosine (9 predictor scales)",
+    subtitle = paste0("Spearman rho = ", round(rc_signed, 3),
+                      "  |  Pearson r = ", round(rc_pearson_s, 3)),
+    x        = "Mean cosine similarity with outcome items (signed)",
+    y        = "Empirical Pearson r with outcome composite",
+    colour   = "Scale type",
+    caption  = "LF and MBE-Passive cosines multiplied by -1."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "right")
+```
+
+---
+
+## Step 9: The a priori prediction table
+
+This table presents the core demonstration: the semantic ranking — derived
+from item texts supplemented with a theoretically specified polarity rule
+for LF and MBE-Passive — alongside the empirical ranking from 1823
+respondents. The unsigned variant is shown alongside as a baseline. The
+question for the reader is simply: could you have predicted this order in
+advance?
+
+```{r apriori-table}
+results_sorted <- results |> arrange(rank_signed)
+
+results_sorted |>
+  mutate(
+    rank_diff = as.integer(rank_signed) - as.integer(rank_empirical)
+  ) |>
+  select(
+    Scale            = label,
+    Type             = type,
+    `Semantic rank (signed)`   = rank_signed,
+    `Semantic rank (unsigned)` = rank_unsigned,
+    `Empirical rank`           = rank_empirical,
+    `Rank difference`          = rank_diff
+  ) |>
+  kable(caption = paste0(
+    "A priori semantic ranking vs empirical ranking. ",
+    "Rank difference = semantic rank minus empirical rank. ",
+    "Zero = perfect agreement."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE) |>
+  row_spec(which(results_sorted$type == "Transformational"),
+           background = "#eef6ff") |>
+  row_spec(which(results_sorted$type == "Passive/Avoidant"),
+           background = "#fff0f0")
+```
+
+---
+
+## Step 10: Save results
+
+```{r save}
+write_csv(results, "MLQ_scale_outcome_semantic.csv")
+cat("Saved: MLQ_scale_outcome_semantic.csv\n")
+```

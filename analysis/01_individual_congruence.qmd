@@ -1,0 +1,402 @@
+---
+title: "MLQ Person-Level Semantic Congruence"
+subtitle: "Step 1b revised: Shape and level congruence — 37-item positive manifold"
+author: "Analysis"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    self-contained: true
+execute:
+  warning: false
+  message: false
+---
+
+## Overview and theoretical framing
+
+This document computes two person-level semantic congruence scores for each
+of the 1823 MLQ respondents, using the **37-item positive manifold**
+(Laissez-Faire and MBE-Passive excluded) and **OpenAI Large unsigned cosines**
+as the semantic reference.
+
+The two scores measure different aspects of the response-generating process,
+as described by the Semantic Theory of Survey Response (STSR):
+
+**Operationalisation B — shape congruence (primary measure)**
+
+For each item pair $(j, k)$: $\text{diff}_{jk} = -|x_j - x_k|$
+
+The negated absolute difference between raw responses. This measure is
+*attitude-level-free*: a respondent who rates item $j$ at 1 and item $k$ at 2
+produces the same value as one who rates them 4 and 5. Both show a difference
+of 1. Op B therefore captures the pure *shape* of a respondent's response
+profile — whether they rate semantically similar items similarly and
+semantically dissimilar items differently, regardless of where on the scale
+they sit.
+
+**Operationalisation A — shape-plus-level congruence (secondary measure)**
+
+For each item pair $(j, k)$: $\text{product}_{jk} = x_j \cdot x_k$
+
+The raw (uncentred) product of responses. This preserves attitude level:
+$1 \times 2 = 2$ while $4 \times 5 = 20$. Op A therefore conflates the
+semantic shape signal with the respondent's score level. A respondent sitting
+at the high end of the scale will produce large products regardless of whether
+their profile shape tracks the cosine structure.
+
+**The difference score Op A − Op B congruence** indexes how much attitude
+level contributes to semantic predictability over and above shape alone. This
+difference score is computed in Step 3.
+
+**Embedding model:** OpenAI Large, unsigned, no sign correction.
+**Excluded scales:** Laissez-Faire, Mgmnt-By-Exception-Passive.
+
+---
+
+## Step 1: Load packages and data
+
+```{r packages}
+library(tidyverse)
+library(readxl)
+library(knitr)
+library(kableExtra)
+```
+
+```{r load-data}
+raw    <- read_excel("../data/MLQ_raw_scores_all_by_source.xlsx")
+lookup <- read_excel("../data/MLQ_lookup_table.xlsx")
+sem    <- read_excel("../data/MLQ_semantic_values.xlsx")
+```
+
+---
+
+## Step 2: Data preparation
+
+### 2.1 Align raw scores and exclude negative-keyed items
+
+```{r align-and-exclude}
+id_to_num <- deframe(select(lookup, ItemScaleID, ItemNumber))
+
+raw_aligned <- raw |>
+  rename(any_of(setNames(names(id_to_num), id_to_num))) |>
+  select(Respondent, Source, all_of(paste0("Item", 1:45))) |>
+  mutate(Source = str_trim(Source)) |>
+  filter(str_length(Source) < 20)
+
+negative_scales <- c("Laissez_Faire", "Mgmnt_By_Exception_Passive")
+construct_map   <- deframe(select(lookup, ItemNumber, Construct))
+
+excluded_items <- lookup |>
+  filter(Construct %in% negative_scales) |>
+  pull(ItemNumber)
+
+retained_items <- paste0("Item", 1:45)[
+  !paste0("Item", 1:45) %in% excluded_items
+]
+
+raw_pos <- raw_aligned |>
+  select(Respondent, Source, all_of(retained_items))
+
+cat("Excluded items (", length(excluded_items), "):",
+    paste(excluded_items, collapse = ", "), "\n")
+cat("Retained items:", length(retained_items), "\n")
+cat("Respondents:   ", nrow(raw_pos), "\n")
+cat("\nSource counts:\n")
+print(table(raw_pos$Source))
+```
+
+### 2.2 Restrict cosines to retained pairs — OpenAI Large only
+
+```{r restrict-cosines}
+if ("Apple_NL " %in% names(sem)) sem <- sem |> rename(Apple_NL = `Apple_NL `)
+
+sem_pos <- sem |>
+  filter(!Item1 %in% excluded_items,
+         !Item2 %in% excluded_items) |>
+  mutate(
+    Construct1     = construct_map[Item1],
+    Construct2     = construct_map[Item2],
+    same_construct = Construct1 == Construct2
+  ) |>
+  select(Item1, Item2, Construct1, Construct2,
+         same_construct, cosine = OpenAIlarge)
+
+expected_pairs <- length(retained_items) * (length(retained_items) - 1) / 2
+cat("Retained pairs:", nrow(sem_pos),
+    "(expected:", expected_pairs, ")\n")
+cat("Cosine range: ",
+    round(min(sem_pos$cosine), 3), "to",
+    round(max(sem_pos$cosine), 3), "\n")
+cat("All cosines positive:", all(sem_pos$cosine > 0), "\n")
+```
+
+### 2.3 Build pair index
+
+```{r pair-index}
+pair_index <- sem_pos |>
+  mutate(
+    i = as.integer(str_remove(Item1, "Item")),
+    j = as.integer(str_remove(Item2, "Item"))
+  ) |>
+  arrange(i, j)
+
+cosine_vec <- pair_index$cosine
+
+upper_idx <- pair_index |>
+  transmute(
+    col_i = match(paste0("Item", i), retained_items),
+    col_j = match(paste0("Item", j), retained_items)
+  )
+
+cat("Pair index rows:", nrow(pair_index), "\n")
+cat("NAs in col_i:   ", sum(is.na(upper_idx$col_i)), "\n")
+cat("NAs in col_j:   ", sum(is.na(upper_idx$col_j)), "\n")
+```
+
+---
+
+## Step 3: Compute person-level congruence scores
+
+For each respondent we compute:
+
+- **`congr_B`** — correlation of negated absolute differences with cosines
+  (shape congruence, primary)
+- **`congr_A`** — correlation of raw products with cosines
+  (shape-plus-level congruence, secondary)
+- **`response_mean`** — mean of raw responses (attitude level proxy)
+- **`response_sd`** — SD of raw responses (response scatter)
+
+Note that Op A uses **raw uncentred products** here, not mean-centred, because
+mean-centring removes the attitude level signal that Op A is designed to retain.
+
+```{r compute-congruence}
+item_matrix <- raw_pos |>
+  select(all_of(retained_items)) |>
+  as.matrix()
+
+n_resp <- nrow(item_matrix)
+
+congruence <- tibble(
+  Respondent    = raw_pos$Respondent,
+  Source        = raw_pos$Source,
+  n_valid_items = rowSums(!is.na(item_matrix)),
+  congr_B       = NA_real_,   # shape congruence (primary)
+  congr_A       = NA_real_,   # shape-plus-level congruence (secondary)
+  response_mean = NA_real_,   # attitude level proxy
+  response_sd   = NA_real_    # response scatter
+)
+
+for (resp in seq_len(n_resp)) {
+  x <- item_matrix[resp, ]
+
+  # Skip respondents with fewer than 2 valid retained items
+  if (sum(!is.na(x)) < 2) next
+
+  congruence$response_mean[resp] <- mean(x, na.rm = TRUE)
+  congruence$response_sd[resp]   <- sd(x,   na.rm = TRUE)
+
+  # Op B: negated absolute differences (shape, level-free)
+  outer_diff <- outer(x, x, FUN = function(a, b) -abs(a - b))
+  diff_vec   <- outer_diff[cbind(upper_idx$col_i, upper_idx$col_j)]
+
+  # Op A: raw uncentred products (shape + level)
+  outer_prod <- outer(x, x)
+  prod_vec   <- outer_prod[cbind(upper_idx$col_i, upper_idx$col_j)]
+
+  congruence$congr_B[resp] <-
+    cor(diff_vec, cosine_vec, use = "complete.obs")
+  congruence$congr_A[resp] <-
+    cor(prod_vec, cosine_vec, use = "complete.obs")
+}
+
+cat("Done. Congruence scores computed for", n_resp, "respondents.\n")
+cat("NAs in congr_B:", sum(is.na(congruence$congr_B)), "\n")
+cat("NAs in congr_A:", sum(is.na(congruence$congr_A)), "\n")
+```
+
+---
+
+## Step 4: Inspect and validate
+
+### 4.1 Valid item counts
+
+```{r missing-check}
+congruence |>
+  summarise(
+    n_complete  = sum(n_valid_items == length(retained_items)),
+    n_partial   = sum(n_valid_items < length(retained_items) &
+                      n_valid_items >= length(retained_items) - 5),
+    n_high_miss = sum(n_valid_items < length(retained_items) - 5),
+    mean_valid  = round(mean(n_valid_items), 1)
+  ) |>
+  kable(caption = paste("Valid item counts (max =",
+                        length(retained_items), ")")) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+### 4.2 Descriptives for both congruence scores
+
+```{r congruence-descriptives}
+congruence |>
+  summarise(
+    across(c(congr_B, congr_A),
+           list(
+             mean   = ~round(mean(.x,              na.rm = TRUE), 4),
+             sd     = ~round(sd(.x,                na.rm = TRUE), 4),
+             min    = ~round(min(.x,               na.rm = TRUE), 4),
+             p25    = ~round(quantile(.x, .25,     na.rm = TRUE), 4),
+             median = ~round(median(.x,            na.rm = TRUE), 4),
+             p75    = ~round(quantile(.x, .75,     na.rm = TRUE), 4),
+             max    = ~round(max(.x,               na.rm = TRUE), 4)
+           ),
+           .names = "{.col}__{.fn}")
+  ) |>
+  pivot_longer(everything(),
+               names_to  = c("measure", "stat"),
+               names_sep = "__") |>
+  pivot_wider(names_from = stat, values_from = value) |>
+  kable(caption = paste0(
+    "Congruence score descriptives (OpenAI Large, unsigned, ",
+    length(retained_items), " items, ",
+    nrow(pair_index), " pairs, N = ", n_resp, ")"
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+### 4.3 One-sample t-tests vs zero
+
+```{r t-tests}
+map_dfr(c("congr_B", "congr_A"), function(col) {
+  tt <- t.test(congruence[[col]], mu = 0, alternative = "greater")
+  tibble(
+    measure = col,
+    mean    = round(tt$estimate, 4),
+    t       = round(tt$statistic, 2),
+    df      = tt$parameter,
+    p       = format.pval(tt$p.value, digits = 3, eps = .001)
+  )
+}) |>
+  kable(caption = "One-sample t-tests: mean congruence vs. zero (H1: > 0)") |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+### 4.4 Relationship between Op B and Op A
+
+```{r op-relationship}
+cc <- cor.test(congruence$congr_B, congruence$congr_A,
+               use = "complete.obs")
+
+cat(sprintf("Pearson r (congr_B vs congr_A): %.4f  (t = %.2f, p %s)\n",
+            cc$estimate, cc$statistic,
+            format.pval(cc$p.value, digits = 3, eps = .001)))
+```
+
+### 4.5 Relationship between congruence scores and response mean/SD
+
+```{r level-correlations}
+tibble(
+  predictor = c("response_mean", "response_sd",
+                "response_mean", "response_sd"),
+  outcome   = c("congr_B", "congr_B", "congr_A", "congr_A")
+) |>
+  mutate(
+    r = map2_dbl(predictor, outcome, function(p, o) {
+      cor(congruence[[p]], congruence[[o]], use = "complete.obs")
+    }),
+    r = round(r, 4)
+  ) |>
+  kable(caption = paste0(
+    "Correlations of response mean and SD with congruence scores.",
+    " Op B should be near-zero for both; Op A should correlate",
+    " positively with response mean."
+  )) |>
+  kable_styling(bootstrap_options = "striped", full_width = FALSE)
+```
+
+This table is a validation check for the theoretical framing:
+
+- **Op B with response mean and SD** should be near zero — confirming that
+  shape congruence is independent of where on the scale a respondent sits
+  and how scattered their responses are.
+- **Op A with response mean** should be positive — confirming that Op A
+  carries attitude level information that Op B does not.
+
+---
+
+## Step 5: Distribution plots
+
+```{r plot-distributions, fig.width=9, fig.height=5}
+congruence |>
+  select(Source,
+         `Op B (shape)`          = congr_B,
+         `Op A (shape + level)`  = congr_A) |>
+  pivot_longer(-Source, names_to = "Measure", values_to = "congruence") |>
+  ggplot(aes(x = congruence, fill = Measure)) +
+  geom_histogram(bins = 50, colour = "white", linewidth = 0.2) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey30") +
+  facet_wrap(~Measure, ncol = 2) +
+  scale_fill_manual(values = c(
+    "Op B (shape)"         = "#2166ac",
+    "Op A (shape + level)" = "#d6604d"
+  )) +
+  labs(
+    title    = "Person-level semantic congruence — shape vs shape-plus-level",
+    subtitle = paste0("OpenAI Large, unsigned | ",
+                      length(retained_items), " items, ",
+                      nrow(pair_index), " pairs"),
+    x        = "Semantic congruence (Pearson r with cosines)",
+    y        = "Count",
+    caption  = "Dashed line = 0. N = 1823 respondents."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none")
+```
+
+```{r plot-scatter-ab, fig.width=6, fig.height=5}
+ggplot(congruence,
+       aes(x = congr_B, y = congr_A)) +
+  geom_point(alpha = 0.2, size = 0.7, colour = "#2166ac") +
+  geom_smooth(method = "lm", colour = "black",
+              linewidth = 0.8, se = TRUE) +
+  geom_abline(slope = 1, intercept = 0,
+              linetype = "dashed", colour = "grey50") +
+  labs(
+    title    = "Shape congruence (Op B) vs shape-plus-level congruence (Op A)",
+    subtitle = "Each point = one respondent. Dashed = identity line.",
+    x        = "Op B — shape congruence",
+    y        = "Op A — shape-plus-level congruence",
+    caption  = "Points above identity line: attitude level adds predictability."
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+---
+
+## Step 6: Save output
+
+```{r save}
+write_csv(congruence, "MLQ_congruence_STSR.csv")
+cat("Saved: MLQ_congruence_STSR.csv\n")
+cat("Columns:", paste(names(congruence), collapse = ", "), "\n")
+cat("Rows:   ", nrow(congruence), "\n")
+```
+
+---
+
+## Summary and bridge to Step 3
+
+This step has produced a clean separation of two data-generating processes
+in MLQ responses:
+
+- **Op B (shape)** — the pure semantic signal, attitude-level-free
+- **Op A (shape + level)** — the semantic signal enriched by attitude level
+
+**Step 3** will compute the difference score `congr_A - congr_B` per
+respondent as an index of attitude level contribution, and examine how
+both scores — and their difference — vary across rater source groups
+(Self, Peer, Below, Higher). The central question is whether different
+observer positions produce different mixtures of semantic shape and
+attitude level in their responses, and what this implies for the
+interpretation of the observed correlation matrix.
